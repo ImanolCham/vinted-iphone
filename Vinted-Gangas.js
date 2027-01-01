@@ -19,7 +19,7 @@ const MOSTRAR = 40; // anuncios que se enseñan por búsqueda
 const PAGINAS = 2; // páginas de resultados que se leen (cada una trae unos 48 anuncios): más datos, mejor precio «normal»
 const MINUTOS_NUEVO = 60; // un anuncio es «Nuevo» si se vio por primera vez hace menos de esto
 const DOMINIO = "www.vinted.es";
-const VERSION = 7; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
+const VERSION = 8; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
 const MANIFIESTO = "https://raw.githubusercontent.com/ImanolCham/vinted-iphone/main/manifiesto.json";
 const HORAS_ENTRE_COMPROBACIONES = 6;
 const HORAS_DETALLE = 6; // likes y valoración del vendedor se vuelven a mirar pasado este tiempo
@@ -94,24 +94,28 @@ function mililitros(titulo) {
   return n >= 2 && n <= 1000 ? n : null;
 }
 
-function esLoBuscado(a, cfg) {
+// La misma prenda se anuncia con varios nombres (y en varios idiomas).
+const SINONIMOS = [["jersey", "jersei", "sueter", "pullover", "pull", "sweater", "jumper"], ["sudadera", "sweatshirt", "hoodie", "sweat"], ["zapatillas", "deportivas", "sneakers", "bambas"], ["chaqueta", "cazadora", "jacket"], ["pantalon", "pantalones", "trousers"], ["camiseta", "t-shirt", "tshirt"]];
+const variantes = (p) => SINONIMOS.find((g) => g.includes(p) || g.includes(p.replace(/s$/, ""))) || [p];
+
+// Por qué se descarta un anuncio (o null si vale). La marca va aparte del título, así que las palabras buscadas se miran en los dos.
+// Lo que el anuncio no dice (la talla) no sirve para descartarlo.
+function motivo(a, cfg) {
   const t = sinAcentos(a.titulo);
+  const marca = sinAcentos(a.marca);
+  const todo = t + " " + marca;
   const palabras = (cfg.palabras || cfg.texto.split(/\s+/)).map(sinAcentos).filter(Boolean);
-  if (!palabras.every((p) => t.includes(p))) return false;
-  if ((cfg.descartar || []).some((d) => t.includes(sinAcentos(d)))) return false;
-  if (cfg.maxPrecio != null && a.precio > cfg.maxPrecio) return false;
-  if (cfg.minPrecio != null && a.precio < cfg.minPrecio) return false;
-  if ((cfg.estados || []).length && !cfg.estados.some((x) => sinAcentos(x) === sinAcentos(a.estado))) return false;
-  if ((cfg.marcas || []).length) {
-    const marca = sinAcentos(a.marca);
-    if (!marca || !cfg.marcas.some((x) => marca.includes(sinAcentos(x)))) return false;
-  }
-  if ((cfg.tallas || []).length) {
-    const trozos = sinAcentos(a.talla).split(/[\s/,]+/).filter(Boolean);
-    if (!cfg.tallas.some((x) => trozos.includes(sinAcentos(x).trim()))) return false;
-  }
-  return true;
+  if (!palabras.every((p) => variantes(p).some((x) => todo.includes(x)))) return "el título";
+  if ((cfg.descartar || []).some((d) => t.includes(sinAcentos(d)))) return "las palabras a descartar";
+  if ((cfg.maxPrecio != null && a.precio > cfg.maxPrecio) || (cfg.minPrecio != null && a.precio < cfg.minPrecio)) return "el precio";
+  if ((cfg.estados || []).length && !cfg.estados.some((x) => sinAcentos(x) === sinAcentos(a.estado))) return "el estado";
+  if ((cfg.marcas || []).length && !cfg.marcas.some((x) => todo.includes(sinAcentos(x)))) return "la marca";
+  const trozos = sinAcentos(a.talla).split(/[\s/,]+/).filter(Boolean);
+  if ((cfg.tallas || []).length && trozos.length && !cfg.tallas.some((x) => trozos.includes(sinAcentos(x).trim()))) return "la talla";
+  return null;
 }
+
+const esLoBuscado = (a, cfg) => !motivo(a, cfg);
 
 function mediana(valores) {
   const v = valores.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
@@ -134,7 +138,9 @@ function valorar(anuncios, cfg) {
     return Object.assign(a, { descuento, ganga: descuento != null && descuento >= DESCUENTO_GANGA });
   });
   lista.sort((a, b) => (b.descuento == null ? -9 : b.descuento) - (a.descuento == null ? -9 : a.descuento));
-  return { normal, comparables: comparables.length, total: buenos.length, lista };
+  const cuenta = {};
+  for (const a of anuncios) { const m = motivo(a, cfg); if (m) cuenta[m] = (cuenta[m] || 0) + 1; }
+  return { normal, comparables: comparables.length, total: buenos.length, leidos: anuncios.length, descartes: Object.entries(cuenta).sort((a, b) => b[1] - a[1]), lista };
 }
 
 function dinero(n) {
@@ -416,7 +422,7 @@ function paraPagina(e, o) {
     hoy: o.hoy,
     nueva: o.nueva || null,
     inv: { error: o.invError || "", resumen: resumenInventario(o.inv || []), articulos: (o.inv || []).map((a) => articuloParaPagina(a, o.hoy, o.fotoInv ? o.fotoInv(a.id) : null)).sort((a, b) => (b.venta ? b.venta.fecha : b.compra.fecha).localeCompare(a.venta ? a.venta.fecha : a.compra.fecha)) },
-    resumen: v ? { nuevos: v.lista.filter((a) => esNuevo(a, o.ahora)).length, total: v.total, normal: v.normal == null ? null : (cfg.porMl ? v.normal * 100 : v.normal), porMl: !!cfg.porMl, hace: haceTexto(o.ahora - v.hora), gangas: v.lista.filter((a) => a.ganga).length } : null,
+    resumen: v ? { nuevos: v.lista.filter((a) => esNuevo(a, o.ahora)).length, total: v.total, leidos: v.leidos, descartes: v.descartes, normal: v.normal == null ? null : (cfg.porMl ? v.normal * 100 : v.normal), porMl: !!cfg.porMl, hace: haceTexto(o.ahora - v.hora), gangas: v.lista.filter((a) => a.ganga).length } : null,
     lista: v ? v.lista.slice(0, MOSTRAR).map((a) => ({ id: a.id, titulo: a.titulo, precio: a.precio, total: a.total, marca: a.marca, estado: a.estado, talla: a.talla, ml: a.ml, descuento: a.descuento, ganga: a.ganga, nuevo: esNuevo(a, o.ahora), foto: a.foto, img: o.fotoDe ? o.fotoDe(a.id) : null, likes: dd(a.id).likes, rep: dd(a.id).rep, n: dd(a.id).n, pro: !!dd(a.id).pro })) : [],
   };
 }
@@ -654,12 +660,16 @@ function carta(a) {
 // Cada recuadro se hace una vez y se queda en su sitio: solo se rehace el que trae algo distinto, y los likes y el vendedor se
 // escriben dentro. Si se rehicieran todos cada vez que llega un dato, las fotos parpadearían.
 var CARTAS = {};
+function porQueNada(r) {
+  if (!r.leidos) return "Vinted no ha dado anuncios para esta búsqueda.";
+  return "Vinted ha dado " + r.leidos + " anuncios y ninguno pasa tus filtros: " + r.descartes.map(function (d) { return d[1] + " por " + d[0]; }).join(", ") + ".<br>Quita filtros en «⋯».";
+}
 function rejilla() {
   var r = $("rejilla"), antes = CARTAS, quedan = {}, l = S.actual ? S.lista.filter(function (a) { return !S.solo || a.ganga; }) : [];
   CARTAS = {};
   if (!l.length) {
     var t = !S.actual ? "No hay búsquedas.<br>Toca «＋ Nueva» para añadir una." : !S.resumen ? (S.ocupado ? "Leyendo en Vinted…<br>Tarda unos segundos." : "") :
-      S.solo ? "Ninguna ganga ahora mismo.<br>Quita «Solo gangas» para ver todo." : "Nada que coincida con esta búsqueda.";
+      S.solo && S.resumen.total ? "Ninguna ganga ahora mismo.<br>Quita «Solo gangas» para ver todo." : porQueNada(S.resumen);
     r.innerHTML = t ? '<div class="vacio" style="grid-column:1/-1">' + t + "</div>" : "";
     return;
   }
@@ -816,7 +826,7 @@ pintar(S);
 </script></body></html>`;
 
 if (typeof module !== "undefined") {
-  module.exports = { leerDetalle, leerEnlace, urlBusqueda, ESTADOS, leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, sinRepetidas, estaViejo, hayVersionNueva, VERSION, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
+  module.exports = { motivo, leerDetalle, leerEnlace, urlBusqueda, ESTADOS, leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, sinRepetidas, estaViejo, hayVersionNueva, VERSION, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
 }
 
 // ---------- Lo que se ejecuta en el iPhone ----------

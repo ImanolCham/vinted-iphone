@@ -1,15 +1,14 @@
 {
-  "numero": 7,
+  "numero": 8,
   "novedades": [
-    "Arreglado de verdad el botón Guardar. La app se paraba sola nada más abrirse y no quedaba nadie para contestar.",
-    "Por lo mismo no se ponía al día ni salían los likes y la valoración del vendedor. Ahora sí.",
-    "Una búsqueda nueva enseña sus primeros anuncios en cuanto llegan, aunque la guardes mientras lee otra.",
-    "Si algo falla, lo verás escrito arriba."
+    "Salen más anuncios: la marca ya no tiene que estar en el título, y «jersey» encuentra también suéter, pull o sweater.",
+    "Un anuncio que no dice la talla ya no se descarta.",
+    "Si no sale nada, te dice cuántos anuncios había y por qué filtro se han quitado."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 75795
+      "longitud": 77147
     },
     {
       "archivo": "Vinted-Actualizar.js",
