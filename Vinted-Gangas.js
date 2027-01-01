@@ -19,7 +19,7 @@ const MOSTRAR = 40; // anuncios que se enseñan por búsqueda
 const PAGINAS = 2; // páginas de resultados que se leen (cada una trae unos 48 anuncios): más datos, mejor precio «normal»
 const MINUTOS_NUEVO = 60; // un anuncio es «Nuevo» si se vio por primera vez hace menos de esto
 const DOMINIO = "www.vinted.es";
-const VERSION = 2; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
+const VERSION = 3; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
 const MANIFIESTO = "https://raw.githubusercontent.com/ImanolCham/vinted-iphone/main/manifiesto.json";
 const HORAS_ENTRE_COMPROBACIONES = 6;
 // =====================================
@@ -98,6 +98,16 @@ function esLoBuscado(a, cfg) {
   if (!palabras.every((p) => t.includes(p))) return false;
   if ((cfg.descartar || []).some((d) => t.includes(sinAcentos(d)))) return false;
   if (cfg.maxPrecio != null && a.precio > cfg.maxPrecio) return false;
+  if (cfg.minPrecio != null && a.precio < cfg.minPrecio) return false;
+  if ((cfg.estados || []).length && !cfg.estados.some((x) => sinAcentos(x) === sinAcentos(a.estado))) return false;
+  if ((cfg.marcas || []).length) {
+    const marca = sinAcentos(a.marca);
+    if (!marca || !cfg.marcas.some((x) => marca.includes(sinAcentos(x)))) return false;
+  }
+  if ((cfg.tallas || []).length) {
+    const trozos = sinAcentos(a.talla).split(/[\s/,]+/).filter(Boolean);
+    if (!cfg.tallas.some((x) => trozos.includes(sinAcentos(x).trim()))) return false;
+  }
   return true;
 }
 
@@ -166,21 +176,62 @@ function idDe(nombre, existentes) {
   return id;
 }
 
+const ESTADOS = ["Nuevo con etiquetas", "Nuevo sin etiquetas", "Muy bueno", "Bueno", "Satisfactorio"];
+const PARAMETROS_SUELTOS = /^(page|order|time|search_id|search_session_id|disabled_personalization|catalog_from|currency|per_page|brand_from_suggestions|search_by_image_uuid|search_text|price_from|price_to)$/;
+
+// Una dirección de búsqueda de Vinted (copiada del navegador): saca qué se busca, los precios y el resto de filtros (categoría, color…).
+function leerEnlace(t) {
+  const s = String(t || "").trim();
+  if (!s) return { ok: true, texto: "", extra: "", precioMin: null, precioMax: null };
+  const corte = s.indexOf("?");
+  if (!/vinted\./i.test(s) || corte < 0) return { ok: false };
+  const des = (x) => { try { return decodeURIComponent(String(x).replace(/\+/g, " ")); } catch (e) { return String(x); } };
+  const out = { ok: true, texto: "", extra: [], precioMin: null, precioMax: null };
+  for (const par of s.slice(corte + 1).split("#")[0].split("&")) {
+    const k = des(par.split("=")[0]);
+    const v = des(par.slice(par.indexOf("=") + 1));
+    if (!par.includes("=")) continue;
+    if (k === "search_text") out.texto = v.trim();
+    else if (k === "price_from") out.precioMin = numero(v);
+    else if (k === "price_to") out.precioMax = numero(v);
+    else if (!PARAMETROS_SUELTOS.test(k) && /^[a-z_]+(\[\])?$/.test(k) && /^[\w.,-]*$/.test(v)) out.extra.push(encodeURIComponent(k) + "=" + encodeURIComponent(v));
+  }
+  out.extra = out.extra.join("&");
+  return out;
+}
+
+// La dirección que se lee en Vinted para esa búsqueda y esa página.
+function urlBusqueda(cfg, n) {
+  return "https://" + DOMINIO + "/catalog?" + (cfg.texto ? "search_text=" + encodeURIComponent(cfg.texto) + "&" : "") + "order=newest_first" +
+    (cfg.minPrecio != null ? "&price_from=" + cfg.minPrecio : "") + (cfg.maxPrecio != null ? "&price_to=" + cfg.maxPrecio : "") +
+    (cfg.extra ? "&" + cfg.extra : "") + (n > 1 ? "&page=" + n : "");
+}
+
+const lista = (t) => String(t || "").split(",").map((x) => x.trim()).filter(Boolean);
+
 // campos = lo escrito en el formulario (todo texto). «anterior» es la búsqueda que se edita, si la hay.
 function crearBusqueda(campos, existentes, anterior) {
-  const texto = String(campos.texto || "").trim();
-  if (!texto) return { ok: false, error: "Escribe qué quieres buscar." };
-  const nombre = String(campos.nombre || "").trim() || texto;
-  const maxT = String(campos.maxPrecio || "").trim();
-  let maxPrecio = null;
-  if (maxT) {
-    maxPrecio = numero(maxT);
-    if (maxPrecio == null || maxPrecio <= 0) return { ok: false, error: "El precio máximo tiene que ser un número, por ejemplo 60." };
-  }
-  const descartar = String(campos.descartar || "").split(",").map((x) => x.trim()).filter(Boolean);
+  const enl = leerEnlace(campos.enlace);
+  if (!enl.ok) return { ok: false, error: "Ese enlace no parece de una búsqueda de Vinted. Haz la búsqueda en Vinted, copia la dirección y pégala aquí." };
+  const texto = String(campos.texto || "").trim() || enl.texto;
+  if (!texto && !enl.extra) return { ok: false, error: "Escribe qué quieres buscar (o pega un enlace de Vinted con los filtros)." };
+  const nombre = String(campos.nombre || "").trim() || texto || "Búsqueda de Vinted";
+  const precio = (t, enlace, que) => {
+    const x = String(t || "").trim();
+    if (!x) return { v: enlace };
+    const n = numero(x);
+    if (n == null || n < 0) return { error: "El precio " + que + " tiene que ser un número, por ejemplo 60." };
+    return { v: n > 0 ? n : null };
+  };
+  const mx = precio(campos.maxPrecio, enl.precioMax, "máximo");
+  if (mx.error) return { ok: false, error: mx.error };
+  const mn = precio(campos.minPrecio, enl.precioMin, "mínimo");
+  if (mn.error) return { ok: false, error: mn.error };
+  if (mn.v != null && mx.v != null && mn.v > mx.v) return { ok: false, error: "El precio mínimo no puede ser mayor que el máximo." };
+  const estados = (Array.isArray(campos.estados) ? campos.estados : []).filter((x) => ESTADOS.includes(x));
   const otros = (existentes || []).filter((b) => !anterior || b.id !== anterior.id);
   const id = anterior ? anterior.id : idDe(nombre, otros);
-  return { ok: true, busqueda: { id, nombre, texto, descartar, porMl: esSi(campos.porMl), maxPrecio } };
+  return { ok: true, busqueda: { id, nombre, texto, descartar: lista(campos.descartar), porMl: esSi(campos.porMl), maxPrecio: mx.v, minPrecio: mn.v, estados, marcas: lista(campos.marcas), tallas: lista(campos.tallas), extra: enl.extra } };
 }
 
 function estaViejo(dato, ahora, minutos) {
@@ -325,7 +376,7 @@ function paraPagina(e, o) {
   const cfg = actual(e);
   const v = cfg ? vista(e, cfg) : null;
   return {
-    busquedas: e.busquedas.map((b) => ({ id: b.id, nombre: b.nombre, texto: b.texto, maxPrecio: b.maxPrecio == null ? "" : String(b.maxPrecio), descartar: (b.descartar || []).join(", "), porMl: !!b.porMl })),
+    busquedas: e.busquedas.map((b) => ({ id: b.id, nombre: b.nombre, texto: b.texto, maxPrecio: b.maxPrecio == null ? "" : String(b.maxPrecio), minPrecio: b.minPrecio == null ? "" : String(b.minPrecio), estados: b.estados || [], marcas: (b.marcas || []).join(", "), tallas: (b.tallas || []).join(", "), enlace: b.extra ? "https://" + DOMINIO + "/catalog?" + b.extra : "", descartar: (b.descartar || []).join(", "), porMl: !!b.porMl })),
     actual: cfg ? cfg.id : null,
     solo: !!o.solo,
     ocupado: !!o.ocupado,
@@ -344,7 +395,7 @@ function jsonSeguro(x) {
 }
 
 function htmlApp(inicial) {
-  return PAGINA.replace("__PERFUME__", () => jsonSeguro(DESCARTAR_PERFUME.join(", "))).replace("__INICIAL__", () => jsonSeguro(inicial));
+  return PAGINA.replace("__ESTADOS__", () => jsonSeguro(ESTADOS)).replace("__PERFUME__", () => jsonSeguro(DESCARTAR_PERFUME.join(", "))).replace("__INICIAL__", () => jsonSeguro(inicial));
 }
 
 const PAGINA = String.raw`<!doctype html>
@@ -406,6 +457,9 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 .art .der small{display:block;font-weight:400;color:var(--tenue);font-size:11px}
 .det{font-size:14px;line-height:1.5}
 .det .gran{width:100%;max-height:260px;object-fit:cover;border-radius:12px;margin-bottom:8px}
+.dos{display:flex;gap:10px}.dos label{flex:1;min-width:0}
+.opciones{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.ayuda{margin-top:6px;font-size:12px;color:var(--tenue)}
 .previo{margin-top:12px;font-weight:700;min-height:1.3em}
 .velo{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9;display:none}
 .hoja{position:fixed;left:0;right:0;bottom:0;z-index:10;background:var(--hoja);border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));display:none;max-height:92vh;overflow:auto}
@@ -442,9 +496,18 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
   <h2 id="f-titulo">Nueva búsqueda</h2>
   <label>Qué buscar<input id="f-texto" placeholder="Por ejemplo: Sauvage Dior" autocapitalize="off" autocorrect="off"></label>
   <label>Nombre (como lo verás, si lo dejas vacío es lo mismo)<input id="f-nombre"></label>
-  <label>Precio máximo en € (vacío = sin límite)<input id="f-max" inputmode="decimal"></label>
-  <label class="casilla"><input type="checkbox" id="f-ml"> Perfume: comparar por mililitro</label>
-  <label>Descartar si el título lleva (separado por comas)<input id="f-desc" autocapitalize="off" autocorrect="off"></label>
+  <div class="dos">
+    <label>Precio mínimo €<input id="f-min" inputmode="decimal" placeholder="sin mínimo"></label>
+    <label>Precio máximo €<input id="f-max" inputmode="decimal" placeholder="sin máximo"></label>
+  </div>
+  <label>Estado (toca los que valgan; ninguno = todos)</label>
+  <div class="opciones" id="f-est"></div>
+  <label>Marca (separadas por comas, vacío = todas)<input id="f-marcas" placeholder="Por ejemplo: Lacoste, Nike" autocapitalize="off" autocorrect="off"></label>
+  <label>Talla (separadas por comas, vacío = todas)<input id="f-tallas" placeholder="Por ejemplo: M, L, 42" autocapitalize="off" autocorrect="off"></label>
+  <label>Descartar si el título lleva (separado por comas)<input id="f-desc" placeholder="Por ejemplo: niño, roto" autocapitalize="off" autocorrect="off"></label>
+  <label>Enlace de Vinted con más filtros (categoría, color…)<input id="f-enlace" placeholder="Pega aquí la dirección de una búsqueda de Vinted" autocapitalize="off" autocorrect="off"></label>
+  <div class="ayuda">Truco: haz la búsqueda en Vinted con todos sus filtros, copia la dirección del navegador y pégala arriba. Lo que escribas en las casillas de esta hoja manda sobre el enlace.</div>
+  <label class="casilla"><input type="checkbox" id="f-ml"> Es un perfume: comparar por mililitro</label>
   <div class="error" id="f-error"></div>
   <div class="botones"><button class="borrar" id="f-borrar" data-acc="borrar">Borrar</button><button data-acc="cancelar">Cancelar</button><button class="guardar" data-acc="guardar">Guardar</button></div>
 </section>
@@ -529,11 +592,17 @@ function rejilla() {
   r.innerHTML = l.map(carta).join("");
 }
 function $(id) { return document.getElementById(id); }
+var ESTADOS = __ESTADOS__, estSel = [];
+function pintarEstados() {
+  $("f-est").innerHTML = ESTADOS.map(function (x) { return '<button type="button" class="chip' + (estSel.indexOf(x) >= 0 ? " on" : "") + '" data-acc="estado" data-v="' + x + '">' + x + "</button>"; }).join("");
+}
 function abrirForm(b) {
   editando = b; borrarListo = false;
   $("f-titulo").textContent = b ? "Editar búsqueda" : "Nueva búsqueda";
   $("f-texto").value = b ? b.texto : ""; $("f-nombre").value = b ? b.nombre : ""; $("f-max").value = b ? b.maxPrecio : "";
-  $("f-ml").checked = b ? b.porMl : true; $("f-desc").value = b ? b.descartar : PERFUME;
+  $("f-min").value = b ? b.minPrecio : ""; $("f-marcas").value = b ? b.marcas : ""; $("f-tallas").value = b ? b.tallas : ""; $("f-enlace").value = b ? b.enlace : "";
+  estSel = b ? b.estados.slice() : []; pintarEstados();
+  $("f-ml").checked = b ? b.porMl : false; $("f-desc").value = b ? b.descartar : "";
   $("f-borrar").style.display = b ? "block" : "none"; $("f-borrar").textContent = "Borrar"; $("f-error").textContent = "";
   abrirHoja("hoja");
 }
@@ -544,7 +613,7 @@ function cerrarForm() {
 }
 function errorForm(m) { $("f-error").textContent = m; }
 function enviarForm() {
-  var c = { id: editando ? editando.id : null, texto: $("f-texto").value, nombre: $("f-nombre").value, maxPrecio: $("f-max").value, descartar: $("f-desc").value, porMl: $("f-ml").checked ? "sí" : "no" };
+  var c = { id: editando ? editando.id : null, texto: $("f-texto").value, nombre: $("f-nombre").value, maxPrecio: $("f-max").value, minPrecio: $("f-min").value, estados: estSel, marcas: $("f-marcas").value, tallas: $("f-tallas").value, enlace: $("f-enlace").value, descartar: $("f-desc").value, porMl: $("f-ml").checked ? "sí" : "no" };
   ir("guardar/" + encodeURIComponent(JSON.stringify(c)));
 }
 
@@ -624,6 +693,7 @@ function acc(a, d) {
   else if (a === "editar") abrirForm(S.busquedas.filter(function (b) { return b.id === S.actual; })[0] || null);
   else if (a === "cancelar") cerrarForm();
   else if (a === "guardar") enviarForm();
+  else if (a === "estado") { var i = estSel.indexOf(d.v); if (i >= 0) estSel.splice(i, 1); else estSel.push(d.v); pintarEstados(); }
   else if (a === "actualizar-app") ir("actualizar-app/");
   else if (a === "ver") { S.vista = d.v; pintar(); ir("vista/" + d.v); }
   else if (a === "compre") { var x = S.lista.filter(function (y) { return y.id === d.id; })[0]; if (x) abrirArt(null, { desde: x.id, nombre: x.titulo, precio: x.precio, gastos: x.total != null && x.total > x.precio ? Math.round((x.total - x.precio) * 100) / 100 : 0, foto: x.foto }); }
@@ -652,7 +722,7 @@ pintar();
 </script></body></html>`;
 
 if (typeof module !== "undefined") {
-  module.exports = { leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, estaViejo, hayVersionNueva, VERSION, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
+  module.exports = { leerEnlace, urlBusqueda, ESTADOS, leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, estaViejo, hayVersionNueva, VERSION, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
 }
 
 // ---------- Lo que se ejecuta en el iPhone ----------
@@ -707,7 +777,7 @@ async function leerBusqueda(cfg) {
   const vistos = new Set();
   for (let n = 1; n <= PAGINAS; n++) {
     if (n > 1) await dormir(1500); // sin prisas, para no parecer un robot
-    const url = "https://" + DOMINIO + "/catalog?search_text=" + encodeURIComponent(cfg.texto) + "&order=newest_first" + (n > 1 ? "&page=" + n : "");
+    const url = urlBusqueda(cfg, n);
     let r;
     try { r = await bajarPagina(url, { Cookie: galletas }); } catch (e) {
       if (n === 1) return { error: "Sin conexión con Vinted (" + e.message + ")" };
@@ -866,7 +936,7 @@ async function abrirApp(e) {
       const b = r.busqueda;
       if (anterior) {
         e.busquedas[e.busquedas.indexOf(anterior)] = b;
-        if (b.texto !== anterior.texto) delete e.datos[b.id]; // otra cosa que buscar: lo leído ya no vale
+        if (urlBusqueda(b, 1) !== urlBusqueda(anterior, 1)) delete e.datos[b.id]; // otra cosa que buscar: lo leído ya no vale
       } else e.busquedas.push(b);
       e.actual = b.id; guardar(e); mensaje = "";
       await mandar("cerrarForm()");
