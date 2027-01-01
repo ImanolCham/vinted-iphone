@@ -1,0 +1,19 @@
+{
+  "numero": 2,
+  "novedades": [
+    "Un solo actualizador baja todos los scripts de una vez, y se actualiza a sí mismo.",
+    "La app te avisa cuando hay versión nueva y la abre con un toque.",
+    "Inventario: guarda lo que compras, márcalo como vendido y mira el beneficio.",
+    "Las búsquedas leen dos páginas y marcan los anuncios nuevos."
+  ],
+  "scripts": [
+    {
+      "archivo": "Vinted-Gangas.js",
+      "longitud": 56144
+    },
+    {
+      "archivo": "Vinted-Actualizar.js",
+      "longitud": 4140
+    }
+  ]
+}

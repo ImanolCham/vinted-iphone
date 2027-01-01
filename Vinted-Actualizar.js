@@ -1,24 +1,29 @@
 // Vinted Finder · actualizar.
-// Baja la última versión de Vinted-Gangas desde GitHub y la pone en su sitio.
+// Baja la última versión de TODOS los scripts (la app y este mismo) y los pone en su sitio.
 // Lo guardado (búsquedas, inventario, fotos) no se toca: está en otra carpeta.
-// Ejecútalo cuando te avise de que hay versión nueva.
+// Si algo falla a medias, no se cambia nada. Ejecútalo cuando la app te avise de que hay versión nueva.
 
-const ORIGEN = "https://raw.githubusercontent.com/ImanolCham/vinted-iphone/main/Vinted-Gangas.js";
-const NOMBRE = "Vinted-Gangas.js";
-const COPIA = "Vinted-Gangas-anterior.js";
+const BASE = "https://raw.githubusercontent.com/ImanolCham/vinted-iphone/main/";
 
 // ---- Comprobaciones sin iPhone ----
 
-// Lo bajado tiene que parecer de verdad el script (no una página de error ni un archivo cortado).
-function parecePaquete(texto) {
-  const t = String(texto || "");
-  if (t.length < 20000) return false;
-  if (!t.startsWith("// Vinted Finder")) return false;
-  if (!/Script\.complete\(\);\s*\}\)\(\);\s*$/.test(t)) return false; // si se cortó, no acaba así
-  return ["function abrirApp", "function htmlApp", "function crearArticulo", "function leerPagina"].every((f) => t.includes(f));
+// Lee el manifiesto: { numero, novedades, scripts: [{ archivo, longitud }] }. Devuelve null si no vale.
+function leerManifiesto(texto) {
+  let m;
+  try { m = JSON.parse(texto); } catch (e) { return null; }
+  if (!m || !Number.isInteger(m.numero) || !Array.isArray(m.scripts) || !m.scripts.length) return null;
+  const bien = (s) => s && /^[A-Za-z0-9-]+\.js$/.test(s.archivo) && Number.isInteger(s.longitud) && s.longitud > 1000;
+  if (!m.scripts.every(bien)) return null;
+  return { numero: m.numero, novedades: Array.isArray(m.novedades) ? m.novedades.filter((x) => typeof x === "string") : [], scripts: m.scripts };
 }
 
-if (typeof module !== "undefined") module.exports = { parecePaquete, ORIGEN };
+// Lo bajado tiene que ser el script entero: misma longitud que dice el manifiesto y la cabecera de siempre.
+function scriptCompleto(texto, script) {
+  const t = String(texto || "");
+  return t.length === script.longitud && t.startsWith("// Vinted Finder");
+}
+
+if (typeof module !== "undefined") module.exports = { leerManifiesto, scriptCompleto, BASE };
 
 // ---- Lo que se ejecuta en el iPhone ----
 
@@ -30,27 +35,47 @@ async function avisar(titulo, mensaje) {
   await a.present();
 }
 
+async function bajar(nombre) {
+  const req = new Request(BASE + nombre + "?t=" + Date.now());
+  req.headers = { "Cache-Control": "no-cache" };
+  const texto = await req.loadString();
+  if (req.response.statusCode !== 200) throw new Error(nombre + ": GitHub contestó " + req.response.statusCode);
+  return texto;
+}
+
 async function actualizar() {
-  let texto;
-  try {
-    const req = new Request(ORIGEN);
-    req.headers = { "Cache-Control": "no-cache" };
-    texto = await req.loadString();
-    if (req.response.statusCode !== 200) return avisar("No se ha podido actualizar", "GitHub contestó " + req.response.statusCode + ". Si el repositorio es privado, la descarga no funciona.");
-  } catch (e) {
-    return avisar("No se ha podido actualizar", "Sin conexión (" + e.message + "). No se ha cambiado nada.");
-  }
-  if (!parecePaquete(texto)) return avisar("No se ha podido actualizar", "Lo que he bajado no parece el script completo. No se ha cambiado nada.");
-  // El script vive en la carpeta de Scriptable, en iCloud o en el iPhone según cómo lo tengas.
   const fmNube = FileManager.iCloud();
-  const nube = fmNube.fileExists(fmNube.joinPath(fmNube.documentsDirectory(), NOMBRE));
-  const fm = nube ? fmNube : FileManager.local();
-  const ruta = fm.joinPath(fm.documentsDirectory(), NOMBRE);
-  const viejo = fm.fileExists(ruta) ? fm.readString(ruta) : null;
-  if (viejo === texto) return avisar("Ya está al día", "Tienes la última versión.");
-  if (viejo) fm.writeString(fm.joinPath(fm.documentsDirectory(), COPIA), viejo);
-  fm.writeString(ruta, texto);
-  await avisar("Actualizado", "Ya tienes la última versión de Vinted-Gangas" + (viejo ? " (la de antes queda guardada como «Vinted-Gangas-anterior»)" : "") + ". Ábrela como siempre; tus búsquedas y tu inventario siguen igual.");
+  const fmLocal = FileManager.local();
+  // Cada script se guarda donde ya esté (iCloud o el iPhone); si es nuevo, en el iPhone.
+  const sitio = (archivo) => (fmNube.fileExists(fmNube.joinPath(fmNube.documentsDirectory(), archivo)) ? fmNube : fmLocal);
+  let man;
+  const nuevos = [];
+  try {
+    man = leerManifiesto(await bajar("manifiesto.json"));
+    if (!man) return avisar("No se ha podido actualizar", "La lista de scripts no es válida. No se ha cambiado nada.");
+    for (const s of man.scripts) {
+      const texto = await bajar(s.archivo);
+      if (!scriptCompleto(texto, s)) return avisar("No se ha podido actualizar", s.archivo + " ha llegado incompleto (GitHub puede tardar un par de minutos en servir lo último). No se ha cambiado nada: prueba otra vez en un rato.");
+      nuevos.push({ archivo: s.archivo, texto });
+    }
+  } catch (e) {
+    return avisar("No se ha podido actualizar", "Sin conexión o GitHub no contesta (" + e.message + "). No se ha cambiado nada.");
+  }
+  // Ya está todo bajado y comprobado: ahora sí se escribe. Este mismo script, el último.
+  nuevos.sort((a, b) => (a.archivo === "Vinted-Actualizar.js") - (b.archivo === "Vinted-Actualizar.js"));
+  const cambiados = [];
+  for (const n of nuevos) {
+    const fm = sitio(n.archivo);
+    const ruta = fm.joinPath(fm.documentsDirectory(), n.archivo);
+    const viejo = fm.fileExists(ruta) ? fm.readString(ruta) : null;
+    if (viejo === n.texto) continue;
+    if (viejo && n.archivo === "Vinted-Gangas.js") fm.writeString(fm.joinPath(fm.documentsDirectory(), "Vinted-Gangas-anterior.js"), viejo);
+    fm.writeString(ruta, n.texto);
+    cambiados.push(n.archivo.replace(/\.js$/, ""));
+  }
+  if (!cambiados.length) return avisar("Ya está al día", "Tienes la última versión (la " + man.numero + ").");
+  const novedades = man.novedades.length ? "\n\nNovedades:\n· " + man.novedades.join("\n· ") : "";
+  await avisar("Actualizado a la versión " + man.numero, "Puestos al día: " + cambiados.join(", ") + ". Tus búsquedas y tu inventario siguen igual." + novedades);
 }
 
 if (typeof Script !== "undefined") (async () => { await actualizar(); Script.complete(); })();

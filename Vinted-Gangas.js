@@ -19,6 +19,9 @@ const MOSTRAR = 40; // anuncios que se enseñan por búsqueda
 const PAGINAS = 2; // páginas de resultados que se leen (cada una trae unos 48 anuncios): más datos, mejor precio «normal»
 const MINUTOS_NUEVO = 60; // un anuncio es «Nuevo» si se vio por primera vez hace menos de esto
 const DOMINIO = "www.vinted.es";
+const VERSION = 2; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
+const MANIFIESTO = "https://raw.githubusercontent.com/ImanolCham/vinted-iphone/main/manifiesto.json";
+const HORAS_ENTRE_COMPROBACIONES = 6;
 // =====================================
 
 const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
@@ -309,6 +312,14 @@ function tablaInventario(arts) {
   return filas.map((f) => f.join("\t")).join("\n");
 }
 
+// ¿Hay una versión más nueva publicada? Devuelve { numero, novedades } o null.
+function hayVersionNueva(texto, actual) {
+  let m;
+  try { m = JSON.parse(texto); } catch (e) { return null; }
+  if (!m || !Number.isInteger(m.numero) || m.numero <= actual) return null;
+  return { numero: m.numero, novedades: Array.isArray(m.novedades) ? m.novedades.filter((x) => typeof x === "string").slice(0, 6) : [] };
+}
+
 // Lo que se le da a la página: todo ya calculado, sin nada que decidir allí.
 function paraPagina(e, o) {
   const cfg = actual(e);
@@ -321,6 +332,7 @@ function paraPagina(e, o) {
     mensaje: o.mensaje || "",
     vista: o.vista === "inventario" ? "inventario" : "gangas",
     hoy: o.hoy,
+    nueva: o.nueva || null,
     inv: { error: o.invError || "", resumen: resumenInventario(o.inv || []), articulos: (o.inv || []).map((a) => articuloParaPagina(a, o.hoy, o.fotoInv ? o.fotoInv(a.id) : null)).sort((a, b) => (b.venta ? b.venta.fecha : b.compra.fecha).localeCompare(a.venta ? a.venta.fecha : a.compra.fecha)) },
     resumen: v ? { nuevos: v.lista.filter((a) => esNuevo(a, o.ahora)).length, total: v.total, normal: v.normal == null ? null : (cfg.porMl ? v.normal * 100 : v.normal), porMl: !!cfg.porMl, hace: haceTexto(o.ahora - v.hora), gangas: v.lista.filter((a) => a.ganga).length } : null,
     lista: v ? v.lista.slice(0, MOSTRAR).map((a) => ({ id: a.id, titulo: a.titulo, precio: a.precio, total: a.total, marca: a.marca, estado: a.estado, talla: a.talla, ml: a.ml, descuento: a.descuento, ganga: a.ganga, nuevo: esNuevo(a, o.ahora), foto: a.foto, img: o.fotoDe ? o.fotoDe(a.id) : null })) : [],
@@ -361,6 +373,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 .pildora{padding:6px 10px;border-radius:14px;background:var(--chip);color:var(--tinta);font-size:13px}
 .pildora.on{background:var(--ganga);color:#fff}
 .aviso{margin:6px 12px;padding:10px 12px;border-radius:10px;background:rgba(208,138,30,.18);font-size:13px}
+.nueva{display:block;width:calc(100% - 24px);margin:6px 12px;padding:10px 12px;border-radius:10px;background:var(--acento);color:#fff;font-weight:600;text-align:left}
 .vacio{padding:40px 20px;text-align:center;color:var(--tenue)}
 .rejilla{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:8px 12px 24px}
 .carta{display:block;color:inherit;text-decoration:none;background:var(--hoja);border-radius:12px;overflow:hidden;border:1px solid var(--linea)}
@@ -414,6 +427,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
   <nav class="chips" id="chips"></nav>
 </header>
 <div class="aviso" id="aviso" style="display:none"></div>
+<button class="nueva" id="nueva" data-acc="actualizar-app" style="display:none"></button>
 <div id="v-gangas">
   <div class="estado" id="estado"></div>
   <main class="rejilla" id="rejilla"></main>
@@ -489,6 +503,9 @@ function estado() {
   }
   av.style.display = S.mensaje ? "block" : "none";
   av.textContent = S.mensaje || "";
+  var nv = $("nueva");
+  nv.style.display = S.nueva ? "block" : "none";
+  nv.textContent = S.nueva ? "Hay versión nueva (" + S.nueva.numero + ")" + (S.nueva.novedades.length ? ": " + S.nueva.novedades[0] : "") + " · Toca para actualizar" : "";
 }
 function chapa(a) {
   if (a.descuento == null) return "";
@@ -607,6 +624,7 @@ function acc(a, d) {
   else if (a === "editar") abrirForm(S.busquedas.filter(function (b) { return b.id === S.actual; })[0] || null);
   else if (a === "cancelar") cerrarForm();
   else if (a === "guardar") enviarForm();
+  else if (a === "actualizar-app") ir("actualizar-app/");
   else if (a === "ver") { S.vista = d.v; pintar(); ir("vista/" + d.v); }
   else if (a === "compre") { var x = S.lista.filter(function (y) { return y.id === d.id; })[0]; if (x) abrirArt(null, { desde: x.id, nombre: x.titulo, precio: x.precio, gastos: x.total != null && x.total > x.precio ? Math.round((x.total - x.precio) * 100) / 100 : 0, foto: x.foto }); }
   else if (a === "filtro") { filtroInv = d.f; invVista(); }
@@ -634,7 +652,7 @@ pintar();
 </script></body></html>`;
 
 if (typeof module !== "undefined") {
-  module.exports = { leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, estaViejo, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
+  module.exports = { leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, estaViejo, hayVersionNueva, VERSION, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
 }
 
 // ---------- Lo que se ejecuta en el iPhone ----------
@@ -653,9 +671,9 @@ function cargar() {
     if (!fm.fileExists(FOTOS)) fm.createDirectory(FOTOS, true);
     if (!fm.fileExists(FOTOS_INV)) fm.createDirectory(FOTOS_INV, true);
     const e = JSON.parse(fm.readString(ARCHIVO));
-    if (Array.isArray(e.busquedas)) return { busquedas: e.busquedas, actual: e.actual, datos: e.datos || {}, solo: !!e.solo, vista: e.vista === "inventario" ? "inventario" : "gangas" };
+    if (Array.isArray(e.busquedas)) return { busquedas: e.busquedas, actual: e.actual, datos: e.datos || {}, solo: !!e.solo, vista: e.vista === "inventario" ? "inventario" : "gangas", comprobada: Number(e.comprobada) || 0, nueva: e.nueva || null };
   } catch (err) { /* primera vez o archivo roto: se empieza de cero */ }
-  return { busquedas: BUSQUEDAS_INICIALES.map((b) => Object.assign({}, b)), actual: BUSQUEDAS_INICIALES[0].id, datos: {}, solo: false, vista: "gangas" };
+  return { busquedas: BUSQUEDAS_INICIALES.map((b) => Object.assign({}, b)), actual: BUSQUEDAS_INICIALES[0].id, datos: {}, solo: false, vista: "gangas", comprobada: 0, nueva: null };
 }
 
 function guardar(e) {
@@ -790,6 +808,20 @@ async function guardarFotoInv(id, desde, url) {
   } catch (err) { /* sin foto */ }
 }
 
+// Mira (como mucho cada pocas horas) si hay versión nueva; true si hay algo que enseñar o quitar.
+async function comprobarVersion(e) {
+  const ahora = Date.now();
+  if (ahora - (e.comprobada || 0) < HORAS_ENTRE_COMPROBACIONES * 3600000) return false;
+  let texto;
+  try { texto = await new Request(MANIFIESTO).loadString(); } catch (err) { return false; }
+  e.comprobada = ahora;
+  const v = hayVersionNueva(texto, VERSION);
+  const cambio = JSON.stringify(v) !== JSON.stringify(e.nueva || null);
+  e.nueva = v;
+  guardar(e);
+  return cambio;
+}
+
 // ---- la app ----
 const MS_ABRIR = 700; // lo que tarda en salir la página: mandarle algo antes la deja en negro
 
@@ -801,7 +833,7 @@ async function abrirApp(e) {
   const carga = cargarInventario();
   const inv = carga.inv;
   let invAviso = carga.aviso || "";
-  const estadoPagina = () => paraPagina(e, { ocupado, mensaje, solo: e.solo, vista: e.vista, ahora: Date.now(), hoy: hoyISO(new Date()), fotoDe: fotoGuardada, inv: inv.articulos, invError: invAviso, fotoInv: fotoInventario });
+  const estadoPagina = () => paraPagina(e, { ocupado, mensaje, nueva: e.nueva && e.nueva.numero > VERSION ? e.nueva : null, solo: e.solo, vista: e.vista, ahora: Date.now(), hoy: hoyISO(new Date()), fotoDe: fotoGuardada, inv: inv.articulos, invError: invAviso, fotoInv: fotoInventario });
   const mandar = async (js) => { if (visible) { try { await w.evaluateJavaScript(js + "; 0"); } catch (err) { /* ya cerrada */ } } };
   const empujar = () => mandar("pintar(" + jsonSeguro(estadoPagina()) + ")");
 
@@ -841,6 +873,8 @@ async function abrirApp(e) {
       await empujar();
       if (!e.datos[b.id]) await refrescarAhora();
       else { await bajarFotos(e); await empujar(); }
+    } else if (que === "actualizar-app") {
+      Safari.open("scriptable:///run/Vinted-Actualizar");
     } else if (que === "vista") {
       e.vista = resto === "inventario" ? "inventario" : "gangas"; guardar(e);
     } else if (que === "art-guardar" || que === "art-vender") {
@@ -891,6 +925,7 @@ async function abrirApp(e) {
   const presentada = w.present();
   await dormir(MS_ABRIR);
   visible = true;
+  comprobarVersion(e).then((cambio) => { if (cambio) empujar(); }).catch(() => {}); // sin esperar: no retrasa nada
   const cfg = actual(e);
   if (cfg && estaViejo(e.datos[cfg.id], Date.now(), MINUTOS_VIEJO)) await refrescarAhora();
   else if (cfg) { await bajarFotos(e); await empujar(); }
