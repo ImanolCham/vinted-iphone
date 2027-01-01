@@ -1,14 +1,14 @@
 {
-  "numero": 15,
+  "numero": 16,
   "novedades": [
-    "La app se actualiza sola: toca el botón con la versión (arriba, «v15») y luego ciérrala y ábrela.",
-    "Al abrir mira si hay versión nueva cada cuarto de hora, no cada 6 horas.",
-    "Al ver solo Vinted o solo Wallapop, dice cuántos anuncios se han quitado y por qué."
+    "Vendidos: cuando un anuncio de tu búsqueda deja de salir, la app mira si se ha vendido y apunta a qué precio estaba.",
+    "Toca «💰 Vendidos» para ver la lista y cuánto tardaron.",
+    "Con 4 o más ventas, lo que ganarías se calcula con esos precios."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 115346
+      "longitud": 126705
     },
     {
       "archivo": "Vinted-Actualizar.js",
