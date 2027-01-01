@@ -1,15 +1,14 @@
 {
-  "numero": 14,
+  "numero": 15,
   "novedades": [
-    "En cada ganga, cuánto ganarías vendiéndola al precio normal.",
-    "Si un anuncio baja de precio, se ve tachado lo que costaba; con la campana encendida, también avisa si al bajar es ganga.",
-    "Botón ⇅ para ordenar: por ganga, por precio o lo más nuevo.",
-    "En los de Wallapop, hace cuánto se publicaron."
+    "La app se actualiza sola: toca el botón con la versión (arriba, «v15») y luego ciérrala y ábrela.",
+    "Al abrir mira si hay versión nueva cada cuarto de hora, no cada 6 horas.",
+    "Al ver solo Vinted o solo Wallapop, dice cuántos anuncios se han quitado y por qué."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 111242
+      "longitud": 115346
     },
     {
       "archivo": "Vinted-Actualizar.js",

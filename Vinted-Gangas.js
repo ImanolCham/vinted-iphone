@@ -20,10 +20,10 @@ const PAGINAS = 2; // páginas de resultados que se leen (cada una trae unos 48 
 const PAGINAS_WALLAPOP = 4; // las suyas son pequeñas: unos 10 anuncios y 100 veces menos peso que una de Vinted
 const MINUTOS_NUEVO = 60; // un anuncio es «Nuevo» si se vio por primera vez hace menos de esto
 const DOMINIO = "www.vinted.es";
-const VERSION = 14; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
+const VERSION = 15; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
 const WALLAPOP = "https://api.wallapop.com/api/v3/search?"; // contesta sin galletas ni sesión
-const MANIFIESTO = "https://raw.githubusercontent.com/ImanolCham/vinted-iphone/main/manifiesto.json";
-const HORAS_ENTRE_COMPROBACIONES = 6;
+const PUBLICADO = "https://raw.githubusercontent.com/ImanolCham/vinted-iphone/main/";
+const MINUTOS_ENTRE_COMPROBACIONES = 15; // cada cuánto mira, al abrir, si hay versión nueva
 const HORAS_DETALLE = 6; // likes y valoración del vendedor se vuelven a mirar pasado este tiempo
 const DETALLES_POR_VEZ = 12; // anuncios que se miran de uno en uno cada vez (primero las mejores gangas)
 // =====================================
@@ -558,6 +558,7 @@ function paraPagina(e, o) {
     favError: o.favError || "",
     hoy: o.hoy,
     nueva: o.nueva || null,
+    act: o.act || null,
     inv: { error: o.invError || "", resumen: resumenInventario(o.inv || []), articulos: (o.inv || []).map((a) => articuloParaPagina(a, o.hoy, o.fotoInv ? o.fotoInv(a.id) : null)).sort((a, b) => (b.venta ? b.venta.fecha : b.compra.fecha).localeCompare(a.venta ? a.venta.fecha : a.compra.fecha)) },
     resumen: v ? { nuevos: v.lista.filter((a) => esNuevo(a, o.ahora)).length, total: v.total, leidos: v.leidos, sinEnvio: v.sinEnvio, sitios: v.sitios, descartes: v.descartes, ejemplo: v.ejemplo, buscado: cfg.texto, normal: v.normal == null ? null : (cfg.porMl ? v.normal * 100 : v.normal), porMl: !!cfg.porMl, hace: haceTexto(o.ahora - v.hora), gangas: v.lista.filter((a) => a.ganga).length } : null,
     lista: v ? seEnsenan(ordenar(v.lista, e.orden)).map((a) => ({ id: a.id, plataforma: plataformaDe(a), url: a.url || null, envio: a.envio == null ? null : a.envio, ciudad: a.ciudad || "", reservado: !!a.reservado, gana: a.ganga ? a.gana : null, costaba: a.costaba || null, publicado: a.publicado ? haceTexto(Math.max(0, o.ahora - a.publicado)) : "", titulo: a.titulo, precio: a.precio, total: a.total, marca: a.marca, estado: a.estado, talla: a.talla, ml: a.ml, descuento: a.descuento, ganga: a.ganga, nuevo: esNuevo(a, o.ahora), foto: a.foto, img: o.fotoDe ? o.fotoDe(a.id) : null, likes: dd(a.id).likes, rep: dd(a.id).rep, n: dd(a.id).n, pro: !!dd(a.id).pro })) : [],
@@ -628,6 +629,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 .tile small{display:block;color:var(--tenue);font-size:12px}
 .tile b{font-size:18px}
 .bien{color:var(--ganga)}.mal{color:var(--caro)}
+.nota{padding:4px 12px 0;font-size:12px;color:var(--tenue)}.nota:empty{display:none}
 .sitios{padding:6px 12px 2px!important}.sitios:empty{display:none}
 .barra{display:flex;gap:8px;padding:0 12px 8px;flex-wrap:wrap}
 .art{display:flex;gap:10px;align-items:center;margin:0 12px 10px;padding:8px;background:var(--hoja);border:1px solid var(--linea);border-radius:12px}
@@ -663,7 +665,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 .botones .borrar{background:none;color:var(--caro);flex:none;padding:13px 8px}
 </style></head><body>
 <header>
-  <div class="fila"><h1 id="titulo">Gangas</h1><button class="icono" id="b-act" data-acc="actualizar" aria-label="Actualizar">↻</button></div>
+  <div class="fila"><h1 id="titulo">Gangas</h1><button class="pildora" id="b-ver" data-acc="actualizar-app" aria-label="Actualizar la app"></button><button class="icono" id="b-act" data-acc="actualizar" aria-label="Actualizar">↻</button></div>
   <nav class="tabs"><button class="tab" id="t-gangas" data-acc="ver" data-v="gangas">Gangas</button><button class="tab" id="t-favoritos" data-acc="ver" data-v="favoritos">Favoritos</button><button class="tab" id="t-inventario" data-acc="ver" data-v="inventario">Inventario</button></nav>
   <nav class="chips" id="chips"></nav>
 </header>
@@ -672,6 +674,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 <div id="v-gangas">
   <div class="estado" id="estado"></div>
   <div class="barra sitios" id="sitios"></div>
+  <div class="nota" id="nota"></div>
   <main class="rejilla" id="rejilla"></main>
 </div>
 <div id="v-favoritos" style="display:none">
@@ -793,8 +796,9 @@ function estado() {
   av.style.display = S.mensaje || fallo ? "block" : "none";
   av.textContent = S.mensaje || fallo;
   var nv = $("nueva");
-  nv.style.display = S.nueva ? "block" : "none";
-  nv.textContent = S.nueva ? "Hay versión nueva (" + S.nueva.numero + ")" + (S.nueva.novedades.length ? ": " + S.nueva.novedades[0] : "") + " · Toca para actualizar" : "";
+  $("b-ver").textContent = "v" + S.version + (S.nueva ? " ⬇︎" : ""); $("b-ver").className = "pildora" + (S.nueva ? " elegida" : "");
+  nv.style.display = S.act || S.nueva ? "block" : "none";
+  nv.textContent = S.act ? S.act.texto : S.nueva ? "Hay versión nueva (" + S.nueva.numero + ")" + (S.nueva.novedades.length ? ": " + S.nueva.novedades[0] : "") + " · Toca para actualizar" : "";
 }
 // De qué plataforma se ven los anuncios: "" son todas. Con cuántos hay de cada una, para que se note si una no trae nada.
 var sitio = "";
@@ -805,6 +809,9 @@ function sitios() {
   poner($("sitios"), !r ? "" : (!si ? [] : [["", "Todo", ""], ["vinted", "Vinted", r.sitios.vinted.total], ["wallapop", "Wallapop", r.sitios.wallapop.total]]).map(function (x) {
     return '<button class="pildora' + (sitio === x[0] ? " elegida" : "") + '" data-acc="sitio" data-v="' + x[0] + '">' + (x[1] + " " + x[2]).trim() + "</button>";
   }).join("") + '<button class="pildora" data-acc="orden">' + orden + "</button>");
+  // de lo que ha dado esa plataforma, qué no se enseña y por qué
+  var x = sitio && r.sitios[sitio];
+  $("nota").textContent = x && x.total && x.descartes.length ? "De " + x.leidos + " leídos, quitados " + x.descartes.map(function (d) { return d[1] + " por " + d[0]; }).join(", ") + "." : "";
 }
 function chapa(a) {
   if (a.descuento == null) return "";
@@ -1371,12 +1378,12 @@ async function compartido(texto) {
   return avisar("Guardado en Favoritos", (f.titulo || "Anuncio " + id) + (f.precio == null ? "" : "\n" + dinero(f.precio)));
 }
 
-// Mira (como mucho cada pocas horas) si hay versión nueva; true si hay algo que enseñar o quitar.
+// Mira (como mucho cada cuarto de hora) si hay versión nueva; true si hay algo que enseñar o quitar.
 async function comprobarVersion(e, sigue) {
   const ahora = Date.now();
-  if (ahora - (e.comprobada || 0) < HORAS_ENTRE_COMPROBACIONES * 3600000) return false;
+  if (ahora - (e.comprobada || 0) < MINUTOS_ENTRE_COMPROBACIONES * 60000) return false;
   let texto;
-  try { texto = await new Request(MANIFIESTO).loadString(); } catch (err) { return false; }
+  try { texto = await new Request(PUBLICADO + "manifiesto.json?t=" + ahora).loadString(); } catch (err) { return false; }
   if (!sigue()) return false;
   e.comprobada = ahora;
   const v = hayVersionNueva(texto, VERSION);
@@ -1384,6 +1391,46 @@ async function comprobarVersion(e, sigue) {
   e.nueva = v;
   guardar(e);
   return cambio;
+}
+
+// Baja la versión nueva y la pone en su sitio, sin salir de la app. Hace lo mismo que Vinted-Actualizar, que se queda como está
+// para cuando la app no se abra. Primero lo baja y comprueba todo; solo entonces escribe. Devuelve { que: "hecha" | "igual" | "mal", texto }.
+async function instalarVersion() {
+  const mal = (texto) => ({ que: "mal", texto: "No se ha podido actualizar: " + texto });
+  const bajar = async (nombre) => {
+    const req = new Request(PUBLICADO + nombre + "?t=" + Date.now());
+    req.headers = { "Cache-Control": "no-cache" };
+    req.timeoutInterval = 25;
+    const t = await req.loadString();
+    if (req.response.statusCode !== 200) throw new Error("GitHub contestó " + req.response.statusCode);
+    return t;
+  };
+  let man;
+  const nuevos = [];
+  try {
+    const texto = await bajar("manifiesto.json");
+    try { man = JSON.parse(texto); } catch (err) { man = null; }
+    if (!man || !Number.isInteger(man.numero) || !Array.isArray(man.scripts) || !man.scripts.some((s) => s && s.archivo === "Vinted-Gangas.js") || !man.scripts.every((s) => s && /^[A-Za-z0-9-]+\.js$/.test(s.archivo) && s.longitud > 1000)) return mal("la lista de versiones no es válida.");
+    if (man.numero <= VERSION) return { que: "igual", texto: "Ya tienes la última versión (la " + VERSION + ")." };
+    for (const s of man.scripts) {
+      const t = await bajar(s.archivo);
+      if (t.length !== s.longitud || !t.startsWith("// Vinted Finder")) return mal("ha llegado incompleta. Prueba otra vez en unos minutos; no se ha cambiado nada.");
+      nuevos.push({ archivo: s.archivo, texto: t });
+    }
+  } catch (err) { return mal("sin conexión o GitHub no contesta (" + err.message + "). No se ha cambiado nada."); }
+  try {
+    const nube = FileManager.iCloud();
+    for (const n of nuevos.sort((a, b) => (a.archivo === "Vinted-Gangas.js") - (b.archivo === "Vinted-Gangas.js"))) { // la app, la última
+      const f = nube.fileExists(nube.joinPath(nube.documentsDirectory(), n.archivo)) ? nube : fm;
+      const ruta = f.joinPath(f.documentsDirectory(), n.archivo);
+      const viejo = f.fileExists(ruta) ? f.readString(ruta) : "";
+      // los ajustes que Scriptable apunta arriba del archivo (icono, «Compartir») se conservan
+      const ajustes = (viejo.match(/^\/\/ Variables used by Scriptable\.\n(?:\/\/ (?:These|icon-color|share-sheet|always-run)[^\n]*\n)*/) || [""])[0];
+      if (viejo && n.archivo === "Vinted-Gangas.js") f.writeString(f.joinPath(f.documentsDirectory(), "Vinted-Gangas-anterior.js"), viejo);
+      f.writeString(ruta, ajustes + n.texto);
+    }
+  } catch (err) { return mal("no se ha podido guardar (" + err.message + "). Ejecuta Vinted-Actualizar."); }
+  return { que: "hecha", texto: "Versión " + man.numero + " instalada. Cierra con la ✕ y vuelve a abrir la app." };
 }
 
 // ---- la app ----
@@ -1403,7 +1450,8 @@ async function abrirApp(e) {
   // Las fotos pesan: la de cada anuncio (y la de cada artículo) se manda una vez y la página la recuerda.
   const mandadas = new Set();
   const unaVez = (leer, clave) => (id) => { if (mandadas.has(clave + id)) return null; mandadas.add(clave + id); return leer(id); };
-  const estadoPagina = () => paraPagina(e, { ocupado, mensaje, nueva: e.nueva && e.nueva.numero > VERSION ? e.nueva : null, solo: e.solo, vista: e.vista, ahora: Date.now(), hoy: hoyISO(new Date()), fotoDe: unaVez(fotoGuardada, "a"), detalleDe: (id) => e.detalles[id], inv: inv.articulos, invError: invAviso, fotoInv: unaVez(fotoInventario, "i"), favs, fotoFav: unaVez(fotoFavorito, "f"), favError: cargaFav.aviso });
+  let act = null; // cómo va la actualización de la app
+  const estadoPagina = () => paraPagina(e, { act, ocupado, mensaje, nueva: e.nueva && e.nueva.numero > VERSION ? e.nueva : null, solo: e.solo, vista: e.vista, ahora: Date.now(), hoy: hoyISO(new Date()), fotoDe: unaVez(fotoGuardada, "a"), detalleDe: (id) => e.detalles[id], inv: inv.articulos, invError: invAviso, fotoInv: unaVez(fotoInventario, "i"), favs, fotoFav: unaVez(fotoFavorito, "f"), favError: cargaFav.aviso });
 
   // A la página se le habla desde que está a la vista (antes se queda en negro) hasta que se cierra.
   let yaSeVe, alCerrar;
@@ -1621,7 +1669,15 @@ async function abrirApp(e) {
       await empujar();
       await alDia();
     } else if (que === "actualizar-app") {
-      Safari.open("scriptable:///run/Vinted-Actualizar");
+      if (act && act.que !== "igual" && act.que !== "mal") return; // bajándose, o ya puesta
+      act = { que: "bajando", texto: "Buscando la última versión…" };
+      await empujar();
+      const r = act = await instalarVersion();
+      if (r.que === "hecha" || r.que === "igual") { e.nueva = null; guardar(e); }
+      await empujar();
+      if (r.que === "hecha") return; // se queda puesto hasta que se cierre
+      await Promise.race([dormir(8000), cierre]);
+      if (act === r) { act = null; await empujar(); }
     } else if (que === "vista") {
       e.vista = resto === "inventario" || resto === "favoritos" ? resto : "gangas"; guardar(e);
       if (e.vista === "favoritos") aparte(mirarFavoritos());
