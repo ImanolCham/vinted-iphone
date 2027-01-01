@@ -1,0 +1,937 @@
+// Vinted Finder · gangas.
+// App para el iPhone: recuadros con foto como en Vinted, abre al instante con lo último que se leyó y se pone al día sola.
+// Lee la página de búsqueda de vinted.es, se queda con lo que de verdad es lo buscado
+// y marca como ganga lo que está bastante por debajo del precio normal (la mediana).
+// Toca un recuadro para abrir el anuncio en Vinted. Las búsquedas se añaden y se quitan desde la propia app (＋ Nueva y ⋯).
+// Pestaña «Inventario»: lo que compras (con ＋ en un recuadro o a mano) y lo que vendes, con el beneficio de cada cosa.
+// Sirve también como widget (se pone al día cada media hora y deja listo lo que verá la app).
+
+// ===== LO QUE SE PUEDE CAMBIAR A MANO =====
+const DESCARTAR_PERFUME = ["inspire", "inspirado", "inspired", "inspiration", "dupe", "replica", "imitacion", "huile", "aceite", "muestra", "echantillon", "decant", "vacio", "vide", "empty", "caja", "box only"];
+// La primera vez que se abre solo hay esta búsqueda; después se cambian desde la app.
+const BUSQUEDAS_INICIALES = [
+  { id: "stronger-with-you", nombre: "Stronger with You", texto: "Stronger with You", descartar: DESCARTAR_PERFUME, porMl: true, maxPrecio: null },
+];
+const DESCUENTO_GANGA = 0.3; // ganga = al menos un 30 % más barato que lo normal
+const MINIMO_PARA_COMPARAR = 4; // con menos anuncios no se calcula lo «normal»
+const MINUTOS_VIEJO = 2; // al abrir, si lo guardado es más viejo, se vuelve a leer
+const MOSTRAR = 40; // anuncios que se enseñan por búsqueda
+const PAGINAS = 2; // páginas de resultados que se leen (cada una trae unos 48 anuncios): más datos, mejor precio «normal»
+const MINUTOS_NUEVO = 60; // un anuncio es «Nuevo» si se vio por primera vez hace menos de esto
+const DOMINIO = "www.vinted.es";
+// =====================================
+
+const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+
+// ---------- Cálculos sin iPhone (se prueban con Node) ----------
+
+function sinAcentos(t) {
+  return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+function quitarEntidades(t) {
+  return String(t || "")
+    .replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#x27;|&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ")
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)));
+}
+
+function numero(t) {
+  const s = String(t).replace(/\s/g, "");
+  const n = /,\d{1,2}$/.test(s) ? parseFloat(s.replace(/\./g, "").replace(",", ".")) : parseFloat(s.replace(/,/g, ""));
+  return Number.isFinite(n) ? n : null;
+}
+
+// alt = «título, marca: X, estado: Y, 5.00 €, 5.95 €»  (el orden de marca/estado/talla puede variar)
+function leerAlt(alt) {
+  const t = quitarEntidades(alt).trim();
+  const fin = t.match(/(\d[\d.,]*)\s*€\s*,\s*(\d[\d.,]*)\s*€\s*$/);
+  const fin1 = fin ? null : t.match(/(\d[\d.,]*)\s*€\s*$/);
+  if (!fin && !fin1) return null;
+  const precio = numero(fin ? fin[1] : fin1[1]);
+  const total = fin ? numero(fin[2]) : precio;
+  if (precio == null) return null;
+  const resto = t.slice(0, t.length - (fin ? fin[0].length : fin1[0].length)).replace(/[,\s]+$/, "");
+  const corte = resto.search(/,\s*(marca|estado|talla|tamaño|tamano)\s*:/i);
+  const titulo = (corte < 0 ? resto : resto.slice(0, corte)).trim();
+  const campo = (n) => {
+    const m = resto.match(new RegExp("(?:^|,)\\s*" + n + "\\s*:\\s*([^,]+)", "i"));
+    return m ? m[1].trim() : "";
+  };
+  return { titulo, precio, total, marca: campo("marca"), estado: campo("estado"), talla: campo("talla") || campo("tamaño") || campo("tamano") };
+}
+
+function leerPagina(html) {
+  const h = String(html || "");
+  const re = /<img\b[^>]*?data-testid="product-item-id-(\d+)--image--img"[^>]*>/g;
+  const vistos = new Set();
+  const salida = [];
+  let m;
+  while ((m = re.exec(h))) {
+    const id = m[1];
+    if (vistos.has(id)) continue;
+    vistos.add(id);
+    const etiqueta = m[0];
+    const alt = (etiqueta.match(/\balt="([^"]*)"/) || [])[1];
+    const foto = (etiqueta.match(/\bsrc="([^"]*)"/) || [])[1];
+    const d = alt ? leerAlt(alt) : null;
+    if (!d || !d.titulo) continue;
+    salida.push(Object.assign({ id, foto: foto ? quitarEntidades(foto) : null }, d));
+  }
+  return salida;
+}
+
+function mililitros(titulo) {
+  const m = String(titulo || "").match(/(\d+(?:[.,]\d+)?)\s*ml\b/i);
+  if (!m) return null;
+  const n = parseFloat(m[1].replace(",", "."));
+  return n >= 2 && n <= 1000 ? n : null;
+}
+
+function esLoBuscado(a, cfg) {
+  const t = sinAcentos(a.titulo);
+  const palabras = (cfg.palabras || cfg.texto.split(/\s+/)).map(sinAcentos).filter(Boolean);
+  if (!palabras.every((p) => t.includes(p))) return false;
+  if ((cfg.descartar || []).some((d) => t.includes(sinAcentos(d)))) return false;
+  if (cfg.maxPrecio != null && a.precio > cfg.maxPrecio) return false;
+  return true;
+}
+
+function mediana(valores) {
+  const v = valores.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const m = Math.floor(v.length / 2);
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}
+
+// Devuelve los anuncios buenos con «valor» (lo que se compara), «descuento» y «ganga».
+function valorar(anuncios, cfg) {
+  const buenos = anuncios.filter((a) => esLoBuscado(a, cfg)).map((a) => {
+    const ml = cfg.porMl ? mililitros(a.titulo) : null;
+    const valor = cfg.porMl ? (ml ? a.precio / ml : null) : a.precio;
+    return Object.assign({}, a, { ml, valor });
+  });
+  const comparables = buenos.filter((a) => a.valor != null);
+  const normal = comparables.length >= MINIMO_PARA_COMPARAR ? mediana(comparables.map((a) => a.valor)) : null;
+  const lista = buenos.map((a) => {
+    const descuento = normal && a.valor != null ? 1 - a.valor / normal : null;
+    return Object.assign(a, { descuento, ganga: descuento != null && descuento >= DESCUENTO_GANGA });
+  });
+  lista.sort((a, b) => (b.descuento == null ? -9 : b.descuento) - (a.descuento == null ? -9 : a.descuento));
+  return { normal, comparables: comparables.length, total: buenos.length, lista };
+}
+
+function dinero(n) {
+  return n == null ? "?" : n.toFixed(2).replace(".", ",") + " €";
+}
+
+function lineaDe(a, cfg) {
+  const partes = [dinero(a.precio)];
+  if (a.total != null && a.total !== a.precio) partes.push("pagas " + dinero(a.total));
+  if (a.ml) partes.push(a.ml + " ml");
+  if (a.estado) partes.push(a.estado);
+  if (a.talla) partes.push("talla " + a.talla);
+  return partes.join(" · ");
+}
+
+function etiquetaDescuento(a) {
+  if (a.descuento == null) return "";
+  const pct = Math.round(a.descuento * 100);
+  return (pct > 0 ? "−" + pct : pct < 0 ? "+" + Math.abs(pct) : "0") + " %";
+}
+
+function haceTexto(ms) {
+  const m = Math.floor(ms / 60000);
+  if (m < 1) return "ahora mismo";
+  if (m < 60) return "hace " + m + " min";
+  const h = Math.floor(m / 60);
+  if (h < 24) return "hace " + h + " h";
+  const d = Math.floor(h / 24);
+  return "hace " + d + (d === 1 ? " día" : " días");
+}
+
+function esSi(t) {
+  return /^\s*(s|si|sí|y|yes|true|1)\s*$/i.test(String(t || ""));
+}
+
+function idDe(nombre, existentes) {
+  const base = sinAcentos(nombre).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "busqueda";
+  const usados = new Set((existentes || []).map((b) => b.id));
+  let id = base;
+  for (let i = 2; usados.has(id); i++) id = base + "-" + i;
+  return id;
+}
+
+// campos = lo escrito en el formulario (todo texto). «anterior» es la búsqueda que se edita, si la hay.
+function crearBusqueda(campos, existentes, anterior) {
+  const texto = String(campos.texto || "").trim();
+  if (!texto) return { ok: false, error: "Escribe qué quieres buscar." };
+  const nombre = String(campos.nombre || "").trim() || texto;
+  const maxT = String(campos.maxPrecio || "").trim();
+  let maxPrecio = null;
+  if (maxT) {
+    maxPrecio = numero(maxT);
+    if (maxPrecio == null || maxPrecio <= 0) return { ok: false, error: "El precio máximo tiene que ser un número, por ejemplo 60." };
+  }
+  const descartar = String(campos.descartar || "").split(",").map((x) => x.trim()).filter(Boolean);
+  const otros = (existentes || []).filter((b) => !anterior || b.id !== anterior.id);
+  const id = anterior ? anterior.id : idDe(nombre, otros);
+  return { ok: true, busqueda: { id, nombre, texto, descartar, porMl: esSi(campos.porMl), maxPrecio } };
+}
+
+function estaViejo(dato, ahora, minutos) {
+  return !dato || !dato.hora || ahora - dato.hora > minutos * 60000;
+}
+
+// Junta lo leído ahora con lo de antes: cada anuncio recuerda cuándo se vio por primera vez.
+// La primera lectura de una búsqueda no marca nada como nuevo (todo «ya estaba»).
+function fusionar(previos, leidos, ahora) {
+  const antes = new Map((previos || []).map((a) => [a.id, a]));
+  const primera = !previos || !previos.length;
+  return leidos.map((a) => Object.assign({}, a, { visto: primera ? 0 : antes.has(a.id) ? antes.get(a.id).visto || 0 : ahora }));
+}
+
+function esNuevo(a, ahora) {
+  return !!a.visto && ahora - a.visto < MINUTOS_NUEVO * 60000;
+}
+
+// ---------- Inventario: lo comprado y lo vendido ----------
+
+function hoyISO(d) {
+  const z = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + z(d.getMonth() + 1) + "-" + z(d.getDate());
+}
+
+function fechaValida(t) {
+  const m = String(t || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+}
+
+function diasEntre(a, b) {
+  const u = (t) => { const m = t.split("-"); return Date.UTC(+m[0], +m[1] - 1, +m[2]); };
+  return Math.round((u(b) - u(a)) / 86400000);
+}
+
+const redondear = (n) => Math.round(n * 100) / 100;
+
+// Un importe escrito a mano: vacío vale «no hay» (null); algo que no es un número o es negativo, error (NaN).
+function importe(t) {
+  const x = String(t == null ? "" : t).trim();
+  if (!x) return null;
+  const n = numero(x);
+  return n == null || n < 0 ? NaN : redondear(n);
+}
+
+function idArticulo(existentes, ahora) {
+  const usados = new Set((existentes || []).map((a) => a.id));
+  let id = "a" + ahora.toString(36);
+  for (let i = 2; usados.has(id); i++) id = "a" + ahora.toString(36) + "-" + i;
+  return id;
+}
+
+// campos = lo escrito en el formulario (texto). «anterior» es el artículo que se edita: conserva su venta.
+function crearArticulo(c, existentes, anterior, hoy, ahora) {
+  const nombre = String(c.nombre || "").trim();
+  if (!nombre) return { ok: false, error: "Ponle un nombre." };
+  const precio = importe(c.precio);
+  if (precio === null) return { ok: false, error: "Pon cuánto pagaste (0 si fue gratis)." };
+  if (Number.isNaN(precio)) return { ok: false, error: "El precio tiene que ser un número, por ejemplo 29,99." };
+  const gastos = importe(c.gastos);
+  if (Number.isNaN(gastos)) return { ok: false, error: "Los gastos (envío…) tienen que ser un número, o dejarlos vacíos." };
+  const fecha = String(c.fecha || "").trim() || hoy;
+  if (!fechaValida(fecha)) return { ok: false, error: "La fecha no es válida." };
+  if (anterior && anterior.venta && fecha > anterior.venta.fecha) return { ok: false, error: "No puedes comprar algo después de haberlo vendido." };
+  const id = anterior ? anterior.id : idArticulo(existentes, ahora);
+  const desde = c.desde ? String(c.desde) : (anterior && anterior.desde) || null;
+  const art = Object.assign({}, anterior || {}, { id, nombre, notas: String(c.notas || "").trim().slice(0, 300), desde, compra: { precio, gastos: gastos || 0, fecha } });
+  return { ok: true, articulo: art };
+}
+
+function venderArticulo(art, c, hoy) {
+  const precio = importe(c.precio);
+  if (precio === null) return { ok: false, error: "Pon por cuánto lo vendiste." };
+  if (Number.isNaN(precio)) return { ok: false, error: "El precio tiene que ser un número, por ejemplo 45." };
+  const gastos = importe(c.gastos);
+  if (Number.isNaN(gastos)) return { ok: false, error: "Los gastos tienen que ser un número, o dejarlos vacíos." };
+  const fecha = String(c.fecha || "").trim() || hoy;
+  if (!fechaValida(fecha)) return { ok: false, error: "La fecha no es válida." };
+  if (fecha < art.compra.fecha) return { ok: false, error: "No puedes venderlo antes de haberlo comprado." };
+  return { ok: true, articulo: Object.assign({}, art, { venta: { precio, gastos: gastos || 0, fecha } }) };
+}
+
+const costeTotal = (a) => redondear(a.compra.precio + a.compra.gastos);
+const beneficio = (a) => (a.venta ? redondear(a.venta.precio - a.venta.gastos - costeTotal(a)) : null);
+
+function resumenInventario(arts) {
+  const stock = arts.filter((a) => !a.venta);
+  const vendidos = arts.filter((a) => a.venta);
+  const costeVendidos = vendidos.reduce((t, a) => t + costeTotal(a), 0);
+  const ben = redondear(vendidos.reduce((t, a) => t + beneficio(a), 0));
+  return {
+    stock: stock.length,
+    invertido: redondear(stock.reduce((t, a) => t + costeTotal(a), 0)),
+    vendidos: vendidos.length,
+    ingresos: redondear(vendidos.reduce((t, a) => t + a.venta.precio - a.venta.gastos, 0)),
+    beneficio: ben,
+    margen: costeVendidos > 0 ? ben / costeVendidos : null,
+    diasMedios: vendidos.length ? Math.round(vendidos.reduce((t, a) => t + diasEntre(a.compra.fecha, a.venta.fecha), 0) / vendidos.length) : null,
+  };
+}
+
+function articuloParaPagina(a, hoy, img) {
+  const b = beneficio(a);
+  return {
+    id: a.id, nombre: a.nombre, notas: a.notas || "", desde: a.desde || null, compra: a.compra, venta: a.venta || null,
+    vendido: !!a.venta, coste: costeTotal(a), beneficio: b, margen: b != null && costeTotal(a) > 0 ? b / costeTotal(a) : null,
+    dias: a.venta ? diasEntre(a.compra.fecha, a.venta.fecha) : Math.max(0, diasEntre(a.compra.fecha, hoy)), img: img || null,
+  };
+}
+
+// Lo guardado en el archivo, comprobado: devuelve { articulos } o null si no es un inventario.
+function leerInventario(texto) {
+  let x;
+  try { x = JSON.parse(texto); } catch (e) { return null; }
+  if (!x || !Array.isArray(x.articulos)) return null;
+  const bien = (a) => a && typeof a.id === "string" && typeof a.nombre === "string" && a.compra && Number.isFinite(a.compra.precio) && Number.isFinite(a.compra.gastos) && fechaValida(a.compra.fecha) &&
+    (!a.venta || (Number.isFinite(a.venta.precio) && Number.isFinite(a.venta.gastos) && fechaValida(a.venta.fecha)));
+  return { articulos: x.articulos.filter(bien) };
+}
+
+// Para pegarlo en Excel: separado por tabuladores y con coma decimal.
+function tablaInventario(arts) {
+  const n = (x) => (x == null ? "" : String(x).replace(".", ","));
+  const limpio = (t) => String(t || "").replace(/[\t\r\n]+/g, " ");
+  const filas = [["Artículo", "Fecha compra", "Precio compra", "Gastos compra", "Fecha venta", "Precio venta", "Gastos venta", "Beneficio", "Notas"]];
+  arts.forEach((a) => filas.push([limpio(a.nombre), a.compra.fecha, n(a.compra.precio), n(a.compra.gastos), a.venta ? a.venta.fecha : "", a.venta ? n(a.venta.precio) : "", a.venta ? n(a.venta.gastos) : "", a.venta ? n(beneficio(a)) : "", limpio(a.notas)]));
+  return filas.map((f) => f.join("\t")).join("\n");
+}
+
+// Lo que se le da a la página: todo ya calculado, sin nada que decidir allí.
+function paraPagina(e, o) {
+  const cfg = actual(e);
+  const v = cfg ? vista(e, cfg) : null;
+  return {
+    busquedas: e.busquedas.map((b) => ({ id: b.id, nombre: b.nombre, texto: b.texto, maxPrecio: b.maxPrecio == null ? "" : String(b.maxPrecio), descartar: (b.descartar || []).join(", "), porMl: !!b.porMl })),
+    actual: cfg ? cfg.id : null,
+    solo: !!o.solo,
+    ocupado: !!o.ocupado,
+    mensaje: o.mensaje || "",
+    vista: o.vista === "inventario" ? "inventario" : "gangas",
+    hoy: o.hoy,
+    inv: { error: o.invError || "", resumen: resumenInventario(o.inv || []), articulos: (o.inv || []).map((a) => articuloParaPagina(a, o.hoy, o.fotoInv ? o.fotoInv(a.id) : null)).sort((a, b) => (b.venta ? b.venta.fecha : b.compra.fecha).localeCompare(a.venta ? a.venta.fecha : a.compra.fecha)) },
+    resumen: v ? { nuevos: v.lista.filter((a) => esNuevo(a, o.ahora)).length, total: v.total, normal: v.normal == null ? null : (cfg.porMl ? v.normal * 100 : v.normal), porMl: !!cfg.porMl, hace: haceTexto(o.ahora - v.hora), gangas: v.lista.filter((a) => a.ganga).length } : null,
+    lista: v ? v.lista.slice(0, MOSTRAR).map((a) => ({ id: a.id, titulo: a.titulo, precio: a.precio, total: a.total, marca: a.marca, estado: a.estado, talla: a.talla, ml: a.ml, descuento: a.descuento, ganga: a.ganga, nuevo: esNuevo(a, o.ahora), foto: a.foto, img: o.fotoDe ? o.fotoDe(a.id) : null })) : [],
+  };
+}
+
+function jsonSeguro(x) {
+  return JSON.stringify(x).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+
+function htmlApp(inicial) {
+  return PAGINA.replace("__PERFUME__", () => jsonSeguro(DESCARTAR_PERFUME.join(", "))).replace("__INICIAL__", () => jsonSeguro(inicial));
+}
+
+const PAGINA = String.raw`<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{--fondo:#F4F5F4;--hoja:#fff;--tinta:#161A18;--tenue:#68726D;--linea:#DEE3E0;--acento:#09B1BA;--ganga:#1A9C4A;--caro:#B5341F;--chip:#E6EBE8;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--fondo:#0E1110;--hoja:#191E1C;--tinta:#E6EAE8;--tenue:#99A39E;--linea:#2B3330;--chip:#252D2A}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--fondo);color:var(--tinta);font:15px/1.3 -apple-system,system-ui,sans-serif;padding-bottom:env(safe-area-inset-bottom)}
+header{position:sticky;top:0;z-index:5;background:var(--fondo);padding:58px 12px 6px;border-bottom:1px solid var(--linea)}
+.tabs{display:flex;gap:6px;margin-top:10px;background:var(--chip);border-radius:12px;padding:3px}
+.tab{flex:1;padding:8px;border-radius:10px;font-weight:600;color:var(--tenue)}
+.tab.on{background:var(--hoja);color:var(--tinta)}
+.fila{display:flex;align-items:center;gap:8px}
+h1{margin:0;font-size:22px;flex:1}
+button{font:inherit;color:inherit;border:0;background:none;padding:0}
+.icono{width:38px;height:38px;border-radius:19px;background:var(--chip);font-size:18px}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:10px 0 4px;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;padding:8px 14px;border-radius:18px;background:var(--chip);white-space:nowrap}
+.chip.on{background:var(--acento);color:#fff;font-weight:600}
+.chip.mas{background:none;border:1px dashed var(--tenue);color:var(--tenue)}
+.estado{display:flex;align-items:center;gap:8px;padding:10px 12px 4px;color:var(--tenue);font-size:13px}
+.estado .txt{flex:1}
+.pildora{padding:6px 10px;border-radius:14px;background:var(--chip);color:var(--tinta);font-size:13px}
+.pildora.on{background:var(--ganga);color:#fff}
+.aviso{margin:6px 12px;padding:10px 12px;border-radius:10px;background:rgba(208,138,30,.18);font-size:13px}
+.vacio{padding:40px 20px;text-align:center;color:var(--tenue)}
+.rejilla{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:8px 12px 24px}
+.carta{display:block;color:inherit;text-decoration:none;background:var(--hoja);border-radius:12px;overflow:hidden;border:1px solid var(--linea)}
+.carta.ganga{border-color:var(--ganga);box-shadow:0 0 0 1px var(--ganga)}
+.foto{position:relative;aspect-ratio:3/4;background:var(--chip)}
+.foto img{width:100%;height:100%;object-fit:cover;display:block}
+.chapa{position:absolute;left:8px;bottom:8px;padding:3px 8px;border-radius:10px;background:rgba(0,0,0,.6);color:#fff;font-size:12px;font-weight:600}
+.chapa.ganga{background:var(--ganga)}
+.chapa.caro{background:var(--caro)}
+.nuevo{position:absolute;left:8px;top:8px;padding:3px 8px;border-radius:10px;background:var(--acento);color:#fff;font-size:12px;font-weight:600}
+.texto{padding:8px 10px 10px}
+.precio{font-size:17px;font-weight:700}
+.pagas{font-size:12px;color:var(--tenue)}
+.titulo{margin-top:4px;font-size:13px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.meta{margin-top:2px;font-size:12px;color:var(--tenue);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.comprar{position:absolute;right:8px;top:8px;width:32px;height:32px;border-radius:16px;background:rgba(0,0,0,.6);color:#fff;font-size:20px;line-height:32px;text-align:center}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:12px}
+.tile{background:var(--hoja);border:1px solid var(--linea);border-radius:12px;padding:10px 12px}
+.tile small{display:block;color:var(--tenue);font-size:12px}
+.tile b{font-size:18px}
+.bien{color:var(--ganga)}.mal{color:var(--caro)}
+.barra{display:flex;gap:8px;padding:0 12px 8px;flex-wrap:wrap}
+.art{display:flex;gap:10px;align-items:center;margin:0 12px 10px;padding:8px;background:var(--hoja);border:1px solid var(--linea);border-radius:12px}
+.art .mini{flex:none;width:56px;height:74px;border-radius:8px;background:var(--chip);overflow:hidden}
+.art .mini img{width:100%;height:100%;object-fit:cover;display:block}
+.art .cuerpo{flex:1;min-width:0}
+.art .nom{font-size:14px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.art .sub{font-size:12px;color:var(--tenue);margin-top:2px}
+.art .der{flex:none;text-align:right;font-weight:700;font-size:14px}
+.art .der small{display:block;font-weight:400;color:var(--tenue);font-size:11px}
+.det{font-size:14px;line-height:1.5}
+.det .gran{width:100%;max-height:260px;object-fit:cover;border-radius:12px;margin-bottom:8px}
+.previo{margin-top:12px;font-weight:700;min-height:1.3em}
+.velo{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9;display:none}
+.hoja{position:fixed;left:0;right:0;bottom:0;z-index:10;background:var(--hoja);border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));display:none;max-height:92vh;overflow:auto}
+.abierta{display:block}
+.hoja h2{margin:0 0 10px;font-size:18px}
+.hoja label{display:block;margin-top:10px;font-size:13px;color:var(--tenue)}
+.hoja input[type=text],.hoja input[type=number],.hoja input:not([type]){width:100%;margin-top:4px;padding:11px 12px;border-radius:10px;border:1px solid var(--linea);background:var(--fondo);color:var(--tinta);font-size:16px}
+.hoja .casilla{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:15px;color:var(--tinta)}
+.hoja .casilla input{width:22px;height:22px}
+.error{margin-top:10px;color:var(--caro);font-size:13px;min-height:1em}
+.botones{display:flex;gap:10px;margin-top:14px}
+.botones button{flex:1;padding:13px;border-radius:12px;background:var(--chip);font-weight:600}
+.botones .guardar{background:var(--acento);color:#fff}
+.botones .borrar{background:none;color:var(--caro);flex:none;padding:13px 8px}
+</style></head><body>
+<header>
+  <div class="fila"><h1 id="titulo">Gangas</h1><button class="icono" id="b-act" data-acc="actualizar" aria-label="Actualizar">↻</button></div>
+  <nav class="tabs"><button class="tab" id="t-gangas" data-acc="ver" data-v="gangas">Gangas</button><button class="tab" id="t-inventario" data-acc="ver" data-v="inventario">Inventario</button></nav>
+  <nav class="chips" id="chips"></nav>
+</header>
+<div class="aviso" id="aviso" style="display:none"></div>
+<div id="v-gangas">
+  <div class="estado" id="estado"></div>
+  <main class="rejilla" id="rejilla"></main>
+</div>
+<div id="v-inventario" style="display:none">
+  <div class="tiles" id="inv-res"></div>
+  <div class="barra" id="inv-barra"></div>
+  <div id="inv-lista"></div>
+</div>
+<div class="velo" id="velo" data-acc="cancelar"></div>
+<section class="hoja" id="hoja">
+  <h2 id="f-titulo">Nueva búsqueda</h2>
+  <label>Qué buscar<input id="f-texto" placeholder="Por ejemplo: Sauvage Dior" autocapitalize="off" autocorrect="off"></label>
+  <label>Nombre (como lo verás, si lo dejas vacío es lo mismo)<input id="f-nombre"></label>
+  <label>Precio máximo en € (vacío = sin límite)<input id="f-max" inputmode="decimal"></label>
+  <label class="casilla"><input type="checkbox" id="f-ml"> Perfume: comparar por mililitro</label>
+  <label>Descartar si el título lleva (separado por comas)<input id="f-desc" autocapitalize="off" autocorrect="off"></label>
+  <div class="error" id="f-error"></div>
+  <div class="botones"><button class="borrar" id="f-borrar" data-acc="borrar">Borrar</button><button data-acc="cancelar">Cancelar</button><button class="guardar" data-acc="guardar">Guardar</button></div>
+</section>
+<section class="hoja" id="hoja-art">
+  <h2 id="a-titulo">Lo he comprado</h2>
+  <label>Qué es<input id="a-nombre" autocapitalize="sentences"></label>
+  <label>Precio que pagaste (€)<input id="a-precio" inputmode="decimal"></label>
+  <label>Gastos de la compra: envío, protección… (€, vacío = ninguno)<input id="a-gastos" inputmode="decimal"></label>
+  <label>Fecha de compra<input id="a-fecha" type="date"></label>
+  <label>Notas (opcional)<input id="a-notas"></label>
+  <div class="error" id="a-error"></div>
+  <div class="botones"><button data-acc="cancelar">Cancelar</button><button class="guardar" data-acc="art-guardar">Guardar</button></div>
+</section>
+<section class="hoja" id="hoja-venta">
+  <h2 id="v-titulo">Lo he vendido</h2>
+  <div class="det" id="v-nombre"></div>
+  <label>Precio de venta (€)<input id="v-precio" inputmode="decimal"></label>
+  <label>Gastos de la venta: envío que pagas tú, etc. (€, vacío = ninguno)<input id="v-gastos" inputmode="decimal"></label>
+  <label>Fecha de venta<input id="v-fecha" type="date"></label>
+  <div class="previo" id="v-previo"></div>
+  <div class="error" id="v-error"></div>
+  <div class="botones"><button data-acc="cancelar">Cancelar</button><button class="guardar" data-acc="venta-guardar">Guardar</button></div>
+</section>
+<section class="hoja" id="hoja-det">
+  <div class="det" id="det-cuerpo"></div>
+  <div class="botones" id="det-botones"></div>
+</section>
+<script>
+var PERFUME = __PERFUME__;
+var S = __INICIAL__;
+var cuenta = 0, editando = null, borrarListo = false;
+function ir(r) { cuenta++; location.href = "vinted://" + r + "?n=" + cuenta; }
+function esc(t) { return String(t == null ? "" : t).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+function euros(n) { return n == null ? "?" : n.toFixed(2).replace(".", ",") + " €"; }
+function pintar(nuevo) {
+  if (nuevo) S = nuevo;
+  var inv = S.vista === "inventario";
+  $("v-gangas").style.display = inv ? "none" : "block"; $("v-inventario").style.display = inv ? "block" : "none";
+  $("chips").style.display = inv ? "none" : "flex"; $("b-act").style.display = inv ? "none" : "block";
+  $("t-gangas").className = "tab" + (inv ? "" : " on"); $("t-inventario").className = "tab" + (inv ? " on" : "");
+  $("titulo").textContent = inv ? "Inventario" : "Gangas";
+  if (inv) { invVista(); estado(); } else { chips(); estado(); rejilla(); }
+}
+function chips() {
+  var h = S.busquedas.map(function (b) { return '<button class="chip' + (b.id === S.actual ? " on" : "") + '" data-acc="cambiar" data-id="' + esc(b.id) + '">' + esc(b.nombre) + "</button>"; }).join("");
+  document.getElementById("chips").innerHTML = h + '<button class="chip mas" data-acc="nueva">＋ Nueva</button>';
+}
+function estado() {
+  var e = document.getElementById("estado"), av = document.getElementById("aviso");
+  document.getElementById("b-act").textContent = S.ocupado ? "…" : "↻";
+  if (!S.actual) { e.innerHTML = ""; } else {
+    var r = S.resumen, t;
+    if (!r) t = S.ocupado ? "Leyendo…" : "Todavía sin leer";
+    else t = r.total + " anuncios" + (r.nuevos ? " (" + r.nuevos + " nuevos)" : "") + (r.normal != null ? " · normal: " + euros(r.normal) + (r.porMl ? " / 100 ml" : "") : " · pocos para comparar") + " · " + r.hace + (S.ocupado ? " · actualizando…" : "");
+    e.innerHTML = '<span class="txt">' + esc(t) + '</span><button class="pildora' + (S.solo ? " on" : "") + '" data-acc="solo">★ Solo gangas</button><button class="pildora" data-acc="editar">⋯</button>';
+  }
+  av.style.display = S.mensaje ? "block" : "none";
+  av.textContent = S.mensaje || "";
+}
+function chapa(a) {
+  if (a.descuento == null) return "";
+  var p = Math.round(a.descuento * 100);
+  if (p === 0) return "";
+  return '<span class="chapa ' + (a.ganga ? "ganga" : p < 0 ? "caro" : "") + '">' + (a.ganga ? "★ " : "") + (p > 0 ? "−" + p : "+" + Math.abs(p)) + " %</span>";
+}
+function carta(a) {
+  var pagas = [];
+  if (a.total != null && a.total !== a.precio) pagas.push("pagas " + euros(a.total));
+  if (a.ml) pagas.push(a.ml + " ml");
+  var meta = [a.marca, a.estado, a.talla ? "talla " + a.talla : ""].filter(Boolean).join(" · ");
+  var src = a.img || a.foto;
+  return '<a class="carta' + (a.ganga ? " ganga" : "") + '" data-acc="abrir" data-id="' + esc(a.id) + '"><div class="foto">' + (src ? '<img alt="" src="' + esc(src) + '">' : "") + (a.nuevo ? '<span class="nuevo">Nuevo</span>' : "") + chapa(a) + '<button class="comprar" data-acc="compre" data-id="' + esc(a.id) + '" aria-label="Lo he comprado">＋</button>' + '</div><div class="texto"><div class="precio">' + euros(a.precio) + '</div><div class="pagas">' + esc(pagas.join(" · ")) + '</div><div class="titulo">' + esc(a.titulo) + '</div><div class="meta">' + esc(meta) + "</div></div></a>";
+}
+function rejilla() {
+  var r = document.getElementById("rejilla");
+  if (!S.actual) { r.innerHTML = '<div class="vacio" style="grid-column:1/-1">No hay búsquedas.<br>Toca «＋ Nueva» para añadir una.</div>'; return; }
+  var l = S.lista.filter(function (a) { return !S.solo || a.ganga; });
+  if (!l.length) { r.innerHTML = '<div class="vacio" style="grid-column:1/-1">' + (S.resumen ? (S.solo ? "Ninguna ganga ahora mismo.<br>Quita «Solo gangas» para ver todo." : "Nada que coincida con esta búsqueda.") : "") + "</div>"; return; }
+  r.innerHTML = l.map(carta).join("");
+}
+function $(id) { return document.getElementById(id); }
+function abrirForm(b) {
+  editando = b; borrarListo = false;
+  $("f-titulo").textContent = b ? "Editar búsqueda" : "Nueva búsqueda";
+  $("f-texto").value = b ? b.texto : ""; $("f-nombre").value = b ? b.nombre : ""; $("f-max").value = b ? b.maxPrecio : "";
+  $("f-ml").checked = b ? b.porMl : true; $("f-desc").value = b ? b.descartar : PERFUME;
+  $("f-borrar").style.display = b ? "block" : "none"; $("f-borrar").textContent = "Borrar"; $("f-error").textContent = "";
+  abrirHoja("hoja");
+}
+function abrirHoja(id) { var e = editando; cerrarForm(); editando = e; $("velo").style.display = "block"; $(id).className = "hoja abierta"; }
+function cerrarForm() {
+  $("velo").style.display = "none"; editando = null;
+  ["hoja", "hoja-art", "hoja-venta", "hoja-det"].forEach(function (i) { $(i).className = "hoja"; });
+}
+function errorForm(m) { $("f-error").textContent = m; }
+function enviarForm() {
+  var c = { id: editando ? editando.id : null, texto: $("f-texto").value, nombre: $("f-nombre").value, maxPrecio: $("f-max").value, descartar: $("f-desc").value, porMl: $("f-ml").checked ? "sí" : "no" };
+  ir("guardar/" + encodeURIComponent(JSON.stringify(c)));
+}
+
+// ---- inventario ----
+var filtroInv = "stock", artEd = null, artDesde = null, ventaDe = null, detId = null, borrarArt = false;
+function num(t) { var x = String(t == null ? "" : t).trim().replace(",", "."); return x === "" ? NaN : parseFloat(x); }
+function fmt(n) { return String(Math.round(n * 100) / 100).replace(".", ","); }
+function signo(n) { return (n >= 0 ? "+" : "−") + euros(Math.abs(n)); }
+function porc(x) { return x == null ? "–" : (x >= 0 ? "+" : "−") + Math.round(Math.abs(x) * 100) + " %"; }
+function cuando(a) { return a.vendido ? "vendido en " + a.dias + (a.dias === 1 ? " día" : " días") : a.dias === 0 ? "comprado hoy" : "hace " + a.dias + (a.dias === 1 ? " día" : " días"); }
+function tile(t, v, clase) { return '<div class="tile"><small>' + esc(t) + '</small><b class="' + (clase || "") + '">' + esc(v) + "</b></div>"; }
+function invVista() {
+  var I = S.inv, r = I.resumen;
+  $("inv-res").innerHTML = tile("En stock", r.stock + " · " + euros(r.invertido)) + tile("Vendido", r.vendidos + " · " + euros(r.ingresos)) +
+    tile("Beneficio", signo(r.beneficio), r.beneficio > 0 ? "bien" : r.beneficio < 0 ? "mal" : "") + tile("Margen medio", porc(r.margen) + (r.diasMedios != null ? " · " + r.diasMedios + " d" : ""));
+  $("inv-barra").innerHTML = [["stock", "En stock"], ["vendido", "Vendidos"], ["todo", "Todo"]].map(function (f) { return '<button class="pildora' + (filtroInv === f[0] ? " on" : "") + '" data-acc="filtro" data-f="' + f[0] + '">' + f[1] + "</button>"; }).join("") +
+    '<button class="pildora" data-acc="art-nuevo">＋ Añadir</button><button class="pildora" data-acc="art-copiar">Copiar tabla</button>';
+  var l = I.articulos.filter(function (a) { return filtroInv === "todo" || (filtroInv === "stock" ? !a.vendido : a.vendido); });
+  var h = I.error ? '<div class="aviso">' + esc(I.error) + "</div>" : "";
+  if (!l.length) h += '<div class="vacio">' + (I.articulos.length ? "Nada en esta lista." : "Todavía no has guardado nada.<br>Toca el ＋ de un recuadro en Gangas, o «＋ Añadir».") + "</div>";
+  else h += l.map(function (a) {
+    var der = a.vendido ? '<span class="' + (a.beneficio >= 0 ? "bien" : "mal") + '">' + signo(a.beneficio) + "</span><small>" + porc(a.margen) + "</small>" : "En stock<small>" + euros(a.coste) + "</small>";
+    return '<div class="art" data-acc="detalle" data-id="' + esc(a.id) + '"><div class="mini">' + (a.img ? '<img alt="" src="' + esc(a.img) + '">' : "") + '</div><div class="cuerpo"><div class="nom">' + esc(a.nombre) + '</div><div class="sub">Compra ' + euros(a.coste) + " · " + cuando(a) + '</div></div><div class="der">' + der + "</div></div>";
+  }).join("");
+  $("inv-lista").innerHTML = h;
+}
+function buscarArt(id) { return S.inv.articulos.filter(function (a) { return a.id === id; })[0] || null; }
+function abrirArt(a, desde) {
+  artEd = a; artDesde = desde || null;
+  $("a-titulo").textContent = a ? "Editar artículo" : "Lo he comprado";
+  $("a-nombre").value = a ? a.nombre : desde ? desde.nombre : "";
+  $("a-precio").value = a ? fmt(a.compra.precio) : desde ? fmt(desde.precio) : "";
+  $("a-gastos").value = a ? (a.compra.gastos ? fmt(a.compra.gastos) : "") : desde && desde.gastos ? fmt(desde.gastos) : "";
+  $("a-fecha").value = a ? a.compra.fecha : S.hoy; $("a-notas").value = a ? a.notas : ""; $("a-error").textContent = "";
+  abrirHoja("hoja-art");
+}
+function errorArt(m) { $("a-error").textContent = m; $("v-error").textContent = m; }
+function enviarArt() {
+  ir("art-guardar/" + encodeURIComponent(JSON.stringify({ id: artEd ? artEd.id : null, nombre: $("a-nombre").value, precio: $("a-precio").value, gastos: $("a-gastos").value, fecha: $("a-fecha").value, notas: $("a-notas").value, desde: artDesde ? artDesde.desde : null, foto: artDesde ? artDesde.foto : null })));
+}
+function abrirVenta(a) {
+  ventaDe = a;
+  $("v-titulo").textContent = a.vendido ? "Editar venta" : "Lo he vendido";
+  $("v-nombre").textContent = a.nombre + " · te costó " + euros(a.coste);
+  $("v-precio").value = a.venta ? fmt(a.venta.precio) : ""; $("v-gastos").value = a.venta && a.venta.gastos ? fmt(a.venta.gastos) : "";
+  $("v-fecha").value = a.venta ? a.venta.fecha : S.hoy; $("v-error").textContent = ""; previoVenta();
+  abrirHoja("hoja-venta");
+}
+function previoVenta() {
+  var p = num($("v-precio").value), g = num($("v-gastos").value), el = $("v-previo");
+  if (isNaN(p)) { el.textContent = ""; return; }
+  var b = p - (isNaN(g) ? 0 : g) - ventaDe.coste;
+  el.className = "previo " + (b >= 0 ? "bien" : "mal"); el.textContent = "Beneficio: " + signo(b) + " (" + porc(ventaDe.coste > 0 ? b / ventaDe.coste : null) + ")";
+}
+function enviarVenta() {
+  ir("art-vender/" + encodeURIComponent(JSON.stringify({ id: ventaDe.id, precio: $("v-precio").value, gastos: $("v-gastos").value, fecha: $("v-fecha").value })));
+}
+function abrirDetalle(id) {
+  var a = buscarArt(id); if (!a) return;
+  detId = id; borrarArt = false;
+  var h = (a.img ? '<img class="gran" alt="" src="' + esc(a.img) + '">' : "") + "<b>" + esc(a.nombre) + "</b><br>" +
+    "Comprado el " + esc(a.compra.fecha) + " por " + euros(a.compra.precio) + (a.compra.gastos ? " + " + euros(a.compra.gastos) + " de gastos" : "") + " (" + euros(a.coste) + " en total)";
+  if (a.vendido) h += "<br>Vendido el " + esc(a.venta.fecha) + " por " + euros(a.venta.precio) + (a.venta.gastos ? " − " + euros(a.venta.gastos) + " de gastos" : "") + '<br><b class="' + (a.beneficio >= 0 ? "bien" : "mal") + '">Beneficio: ' + signo(a.beneficio) + " (" + porc(a.margen) + ") · " + cuando(a) + "</b>";
+  else h += "<br>En stock " + cuando(a).replace("hace ", "desde hace ").replace("comprado hoy", "desde hoy");
+  if (a.notas) h += "<br><i>" + esc(a.notas) + "</i>";
+  $("det-cuerpo").innerHTML = h;
+  $("det-botones").innerHTML = '<button class="borrar" id="d-borrar" data-acc="art-borrar">Borrar</button>' + (a.desde ? '<button data-acc="abrir" data-id="' + esc(a.desde) + '">Ver anuncio</button>' : "") +
+    '<button data-acc="art-editar">Editar</button>' + (a.vendido ? '<button data-acc="venta-deshacer">Deshacer venta</button><button class="guardar" data-acc="venta-editar">Editar venta</button>' : '<button class="guardar" data-acc="vender">Lo vendí</button>');
+  abrirHoja("hoja-det");
+}
+function acc(a, d) {
+  if (a === "cambiar") ir("cambiar/" + encodeURIComponent(d.id));
+  else if (a === "actualizar") { if (!S.ocupado) { S.ocupado = true; estado(); ir("actualizar/"); } }
+  else if (a === "solo") { S.solo = !S.solo; pintar(); ir("solo/" + (S.solo ? 1 : 0)); }
+  else if (a === "abrir") ir("abrir/" + encodeURIComponent(d.id));
+  else if (a === "nueva") abrirForm(null);
+  else if (a === "editar") abrirForm(S.busquedas.filter(function (b) { return b.id === S.actual; })[0] || null);
+  else if (a === "cancelar") cerrarForm();
+  else if (a === "guardar") enviarForm();
+  else if (a === "ver") { S.vista = d.v; pintar(); ir("vista/" + d.v); }
+  else if (a === "compre") { var x = S.lista.filter(function (y) { return y.id === d.id; })[0]; if (x) abrirArt(null, { desde: x.id, nombre: x.titulo, precio: x.precio, gastos: x.total != null && x.total > x.precio ? Math.round((x.total - x.precio) * 100) / 100 : 0, foto: x.foto }); }
+  else if (a === "filtro") { filtroInv = d.f; invVista(); }
+  else if (a === "art-nuevo") abrirArt(null, null);
+  else if (a === "art-copiar") ir("art-copiar/");
+  else if (a === "detalle") abrirDetalle(d.id);
+  else if (a === "art-guardar") enviarArt();
+  else if (a === "art-editar") abrirArt(buscarArt(detId), null);
+  else if (a === "vender" || a === "venta-editar") abrirVenta(buscarArt(detId));
+  else if (a === "venta-guardar") enviarVenta();
+  else if (a === "venta-deshacer") { ir("art-deshacer/" + encodeURIComponent(detId)); cerrarForm(); }
+  else if (a === "art-borrar") {
+    if (!borrarArt) { borrarArt = true; $("d-borrar").textContent = "¿Seguro?"; return; }
+    ir("art-borrar/" + encodeURIComponent(detId)); cerrarForm();
+  }
+  else if (a === "borrar") {
+    if (!borrarListo) { borrarListo = true; $("f-borrar").textContent = "¿Seguro?"; return; }
+    ir("borrar/" + encodeURIComponent(editando.id)); cerrarForm();
+  }
+}
+document.addEventListener("click", function (ev) { var b = ev.target.closest("[data-acc]"); if (b) { ev.preventDefault(); acc(b.dataset.acc, b.dataset); } });
+$("v-precio").addEventListener("input", previoVenta); $("v-gastos").addEventListener("input", previoVenta);
+$("f-ml").addEventListener("change", function () { if (!editando) $("f-desc").value = this.checked ? PERFUME : ""; });
+pintar();
+</script></body></html>`;
+
+if (typeof module !== "undefined") {
+  module.exports = { leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, estaViejo, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
+}
+
+// ---------- Lo que se ejecuta en el iPhone ----------
+
+const fm = typeof FileManager !== "undefined" ? FileManager.local() : null; // en Node (pruebas) no existe
+const CARPETA = fm ? fm.joinPath(fm.documentsDirectory(), "vinted-gangas") : "";
+const ARCHIVO = fm ? fm.joinPath(CARPETA, "estado.json") : "";
+const FOTOS = fm ? fm.joinPath(CARPETA, "fotos") : "";
+const INV = fm ? fm.joinPath(CARPETA, "inventario.json") : "";
+const INV_COPIA = fm ? fm.joinPath(CARPETA, "inventario-copia.json") : "";
+const FOTOS_INV = fm ? fm.joinPath(CARPETA, "fotos-inventario") : "";
+
+function cargar() {
+  try {
+    if (!fm.fileExists(CARPETA)) fm.createDirectory(CARPETA, true);
+    if (!fm.fileExists(FOTOS)) fm.createDirectory(FOTOS, true);
+    if (!fm.fileExists(FOTOS_INV)) fm.createDirectory(FOTOS_INV, true);
+    const e = JSON.parse(fm.readString(ARCHIVO));
+    if (Array.isArray(e.busquedas)) return { busquedas: e.busquedas, actual: e.actual, datos: e.datos || {}, solo: !!e.solo, vista: e.vista === "inventario" ? "inventario" : "gangas" };
+  } catch (err) { /* primera vez o archivo roto: se empieza de cero */ }
+  return { busquedas: BUSQUEDAS_INICIALES.map((b) => Object.assign({}, b)), actual: BUSQUEDAS_INICIALES[0].id, datos: {}, solo: false, vista: "gangas" };
+}
+
+function guardar(e) {
+  try {
+    if (!fm.fileExists(CARPETA)) fm.createDirectory(CARPETA, true);
+    fm.writeString(ARCHIVO, JSON.stringify(e));
+  } catch (err) { console.log("No se pudo guardar: " + err.message); }
+}
+
+function actual(e) {
+  return e.busquedas.find((b) => b.id === e.actual) || e.busquedas[0] || null;
+}
+
+const dormir = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+async function bajarPagina(url, cab) {
+  const req = new Request(url);
+  req.headers = Object.assign({ "User-Agent": UA, "Accept-Language": "es-ES,es;q=0.9", Accept: "text/html,application/xhtml+xml" }, cab || {});
+  const texto = await req.loadString();
+  return { estado: req.response.statusCode, texto, cookies: req.response.cookies || [] };
+}
+
+// Devuelve { anuncios } o { error }. Si falla una página más allá de la primera, se queda con las que llegaron.
+async function leerBusqueda(cfg) {
+  let galletas = "";
+  try {
+    const p = await bajarPagina("https://" + DOMINIO + "/");
+    galletas = p.cookies.map((c) => c.name + "=" + c.value).join("; ");
+  } catch (e) { /* se intenta igualmente */ }
+  const todos = [];
+  const vistos = new Set();
+  for (let n = 1; n <= PAGINAS; n++) {
+    if (n > 1) await dormir(1500); // sin prisas, para no parecer un robot
+    const url = "https://" + DOMINIO + "/catalog?search_text=" + encodeURIComponent(cfg.texto) + "&order=newest_first" + (n > 1 ? "&page=" + n : "");
+    let r;
+    try { r = await bajarPagina(url, { Cookie: galletas }); } catch (e) {
+      if (n === 1) return { error: "Sin conexión con Vinted (" + e.message + ")" };
+      break;
+    }
+    if (r.estado !== 200) { if (n === 1) return { error: "Vinted contestó " + r.estado }; break; }
+    const nuevos = leerPagina(r.texto).filter((a) => !vistos.has(a.id));
+    if (!nuevos.length) { if (n === 1) return { error: "No encuentro anuncios: puede que Vinted haya cambiado su página." }; break; }
+    nuevos.forEach((a) => { vistos.add(a.id); todos.push(a); });
+  }
+  return { anuncios: todos };
+}
+
+// Lee y guarda. Devuelve null si fue bien, o el motivo del fallo (lo guardado antes se queda).
+async function refrescar(e, cfg) {
+  const r = await leerBusqueda(cfg);
+  if (r.error) return r.error;
+  const ahora = Date.now();
+  e.datos[cfg.id] = { hora: ahora, anuncios: fusionar((e.datos[cfg.id] || {}).anuncios, r.anuncios, ahora) };
+  guardar(e);
+  return null;
+}
+
+function vista(e, cfg) {
+  const d = e.datos[cfg.id];
+  if (!d) return null;
+  return Object.assign({ hora: d.hora }, valorar(d.anuncios, cfg));
+}
+
+// ---- fotos en el iPhone, para que salgan al instante ----
+const rutaFoto = (id) => fm.joinPath(FOTOS, id + ".img");
+
+// La foto guardada, lista para ponerla en la página (o null si aún no se ha bajado).
+function fotoGuardada(id) {
+  try {
+    if (!fm.fileExists(rutaFoto(id))) return null;
+    return "data:image/webp;base64," + fm.read(rutaFoto(id)).toBase64String();
+  } catch (err) { return null; }
+}
+
+async function bajarFotos(e) {
+  const pendientes = [];
+  const enUso = new Set();
+  for (const cfg of e.busquedas) {
+    const v = vista(e, cfg);
+    if (!v) continue;
+    v.lista.slice(0, MOSTRAR).forEach((a) => { enUso.add(a.id); if (a.foto && !fm.fileExists(rutaFoto(a.id))) pendientes.push(a); });
+  }
+  await Promise.all(pendientes.map(async (a) => {
+    try { fm.write(rutaFoto(a.id), await new Request(a.foto).load()); } catch (err) { /* sin foto */ }
+  }));
+  try { // se borran las de anuncios que ya no salen
+    for (const f of fm.listContents(FOTOS)) if (!enUso.has(f.replace(/\.img$/, ""))) fm.remove(fm.joinPath(FOTOS, f));
+  } catch (err) { /* da igual */ }
+}
+
+
+// ---- inventario en el iPhone ----
+// Si el archivo existe pero no se puede leer, se usa la copia de antes; si tampoco, no se toca nada y se avisa:
+// guardar encima de algo que no se ha podido leer borraría lo que había.
+function cargarInventario() {
+  try {
+    if (!fm.fileExists(INV)) return { ok: true, inv: { articulos: [] } };
+    const r = leerInventario(fm.readString(INV));
+    if (r) return { ok: true, inv: r };
+  } catch (err) { /* se prueba con la copia */ }
+  try {
+    if (fm.fileExists(INV_COPIA)) {
+      const r = leerInventario(fm.readString(INV_COPIA));
+      if (r) return { ok: true, inv: r, aviso: "El inventario no se pudo leer y se ha recuperado la copia anterior." };
+    }
+  } catch (err) { /* nada */ }
+  return { ok: false, inv: { articulos: [] }, aviso: "No se ha podido leer el inventario guardado. No se ha tocado nada: no se podrá guardar hasta que se arregle." };
+}
+
+function guardarInventario(inv) {
+  try {
+    if (fm.fileExists(INV)) fm.writeString(INV_COPIA, fm.readString(INV)); // la versión de antes, por si acaso
+    fm.writeString(INV, JSON.stringify({ version: 1, articulos: inv.articulos }));
+    return true;
+  } catch (err) { console.log("No se pudo guardar el inventario: " + err.message); return false; }
+}
+
+const rutaFotoInv = (id) => fm.joinPath(FOTOS_INV, id + ".img");
+
+function fotoInventario(id) {
+  try {
+    if (!fm.fileExists(rutaFotoInv(id))) return null;
+    return "data:image/webp;base64," + fm.read(rutaFotoInv(id)).toBase64String();
+  } catch (err) { return null; }
+}
+
+// La foto de lo comprado se guarda aparte: las de las búsquedas se borran cuando el anuncio ya no sale.
+async function guardarFotoInv(id, desde, url) {
+  try {
+    if (desde && fm.fileExists(rutaFoto(desde))) fm.write(rutaFotoInv(id), fm.read(rutaFoto(desde)));
+    else if (url) fm.write(rutaFotoInv(id), await new Request(url).load());
+  } catch (err) { /* sin foto */ }
+}
+
+// ---- la app ----
+const MS_ABRIR = 700; // lo que tarda en salir la página: mandarle algo antes la deja en negro
+
+async function abrirApp(e) {
+  const w = new WebView();
+  let ocupado = false;
+  let mensaje = "";
+  let visible = false;
+  const carga = cargarInventario();
+  const inv = carga.inv;
+  let invAviso = carga.aviso || "";
+  const estadoPagina = () => paraPagina(e, { ocupado, mensaje, solo: e.solo, vista: e.vista, ahora: Date.now(), hoy: hoyISO(new Date()), fotoDe: fotoGuardada, inv: inv.articulos, invError: invAviso, fotoInv: fotoInventario });
+  const mandar = async (js) => { if (visible) { try { await w.evaluateJavaScript(js + "; 0"); } catch (err) { /* ya cerrada */ } } };
+  const empujar = () => mandar("pintar(" + jsonSeguro(estadoPagina()) + ")");
+
+  async function refrescarAhora() {
+    const cfg = actual(e);
+    if (!cfg || ocupado) return;
+    ocupado = true; mensaje = ""; await empujar();
+    const err = await refrescar(e, cfg);
+    ocupado = false;
+    mensaje = err ? "No se pudo actualizar: " + err + (e.datos[cfg.id] ? " Se enseña lo último que se leyó." : "") : "";
+    await empujar();
+    if (!err) { await bajarFotos(e); await empujar(); }
+  }
+
+  async function atender(que, resto) {
+    if (que === "abrir") Safari.open("https://" + DOMINIO + "/items/" + resto);
+    else if (que === "actualizar") await refrescarAhora();
+    else if (que === "solo") { e.solo = resto === "1"; guardar(e); }
+    else if (que === "cambiar") {
+      if (!e.busquedas.some((b) => b.id === resto)) return;
+      e.actual = resto; guardar(e); mensaje = ""; await empujar();
+      if (estaViejo(e.datos[resto], Date.now(), MINUTOS_VIEJO)) await refrescarAhora();
+      else { await bajarFotos(e); await empujar(); }
+    } else if (que === "guardar") {
+      let c;
+      try { c = JSON.parse(resto); } catch (err) { return; }
+      const anterior = c.id ? e.busquedas.find((b) => b.id === c.id) : null;
+      const r = crearBusqueda(c, e.busquedas, anterior);
+      if (!r.ok) return mandar("errorForm(" + jsonSeguro(r.error) + ")");
+      const b = r.busqueda;
+      if (anterior) {
+        e.busquedas[e.busquedas.indexOf(anterior)] = b;
+        if (b.texto !== anterior.texto) delete e.datos[b.id]; // otra cosa que buscar: lo leído ya no vale
+      } else e.busquedas.push(b);
+      e.actual = b.id; guardar(e); mensaje = "";
+      await mandar("cerrarForm()");
+      await empujar();
+      if (!e.datos[b.id]) await refrescarAhora();
+      else { await bajarFotos(e); await empujar(); }
+    } else if (que === "vista") {
+      e.vista = resto === "inventario" ? "inventario" : "gangas"; guardar(e);
+    } else if (que === "art-guardar" || que === "art-vender") {
+      let c;
+      try { c = JSON.parse(resto); } catch (err) { return; }
+      if (!carga.ok) return mandar("errorArt(" + jsonSeguro(invAviso) + ")");
+      const hoy = hoyISO(new Date());
+      const anterior = c.id ? inv.articulos.find((a) => a.id === c.id) : null;
+      if (que === "art-vender" && !anterior) return;
+      const r = que === "art-guardar" ? crearArticulo(c, inv.articulos, anterior, hoy, Date.now()) : venderArticulo(anterior, c, hoy);
+      if (!r.ok) return mandar("errorArt(" + jsonSeguro(r.error) + ")");
+      const previo = inv.articulos.slice();
+      if (anterior) inv.articulos[inv.articulos.indexOf(anterior)] = r.articulo; else inv.articulos.push(r.articulo);
+      if (!guardarInventario(inv)) { inv.articulos = previo; return mandar("errorArt(" + jsonSeguro("No se ha podido guardar. Vuelve a intentarlo.") + ")"); }
+      invAviso = "";
+      if (que === "art-guardar" && !anterior) await guardarFotoInv(r.articulo.id, c.desde, c.foto);
+      await mandar("cerrarForm()");
+      await empujar();
+    } else if (que === "art-deshacer" || que === "art-borrar") {
+      const a = inv.articulos.find((x) => x.id === resto);
+      if (!a || !carga.ok) return;
+      const previo = inv.articulos.slice();
+      if (que === "art-borrar") inv.articulos.splice(inv.articulos.indexOf(a), 1);
+      else inv.articulos[inv.articulos.indexOf(a)] = Object.assign({}, a, { venta: undefined });
+      inv.articulos = inv.articulos.map((x) => { if (x.venta === undefined) delete x.venta; return x; });
+      if (!guardarInventario(inv)) { inv.articulos = previo; mensaje = "No se ha podido guardar. Vuelve a intentarlo."; return empujar(); }
+      if (que === "art-borrar") { try { fm.remove(rutaFotoInv(a.id)); } catch (err) { /* no había */ } }
+      await empujar();
+    } else if (que === "art-copiar") {
+      Pasteboard.copyString(tablaInventario(inv.articulos));
+      mensaje = "Copiado: pégalo en Excel (una fila por artículo)."; await empujar(); mensaje = "";
+    } else if (que === "borrar") {
+      const i = e.busquedas.findIndex((b) => b.id === resto);
+      if (i < 0) return;
+      e.busquedas.splice(i, 1);
+      delete e.datos[resto];
+      if (e.actual === resto) e.actual = e.busquedas[0] ? e.busquedas[0].id : null;
+      guardar(e); mensaje = ""; await empujar();
+    }
+  }
+
+  await w.loadHTML(htmlApp(estadoPagina())); // sale al momento con lo último guardado
+  w.shouldAllowRequest = ({ url }) => { // después de cargar: antes cortaba la carga
+    const m = String(url).match(/^vinted:\/\/([\w-]+)\/?([^?]*)/);
+    if (m) atender(m[1], decodeURIComponent(m[2])).catch((err) => { mensaje = "Algo ha fallado: " + err.message; empujar(); });
+    return false; // ninguna web se abre desde aquí
+  };
+  const presentada = w.present();
+  await dormir(MS_ABRIR);
+  visible = true;
+  const cfg = actual(e);
+  if (cfg && estaViejo(e.datos[cfg.id], Date.now(), MINUTOS_VIEJO)) await refrescarAhora();
+  else if (cfg) { await bajarFotos(e); await empujar(); }
+  await presentada;
+}
+
+function widget(e) {
+  const w = new ListWidget();
+  w.backgroundColor = new Color("#1c1c1e");
+  const cfg = actual(e);
+  const v = cfg ? vista(e, cfg) : null;
+  const tit = w.addText("Gangas · " + (cfg ? cfg.nombre : "sin búsquedas"));
+  tit.font = Font.boldSystemFont(13); tit.textColor = Color.white();
+  if (!v) {
+    const x = w.addText("Todavía no se ha leído nada"); x.font = Font.systemFont(11); x.textColor = Color.gray();
+    return w;
+  }
+  const tops = v.lista.filter((a) => a.ganga).slice(0, 3);
+  if (!tops.length) {
+    const x = w.addText("Ninguna ganga ahora mismo"); x.font = Font.systemFont(12); x.textColor = Color.gray();
+  }
+  for (const a of tops) {
+    w.addSpacer(4);
+    const l = w.addText(etiquetaDescuento(a) + "  " + dinero(a.precio) + " · " + a.titulo);
+    l.font = Font.systemFont(11); l.textColor = Color.white(); l.lineLimit = 2;
+    l.url = "https://" + DOMINIO + "/items/" + a.id;
+  }
+  w.addSpacer(4);
+  const h = w.addText(haceTexto(Date.now() - v.hora)); h.font = Font.systemFont(9); h.textColor = Color.gray();
+  w.refreshAfterDate = new Date(Date.now() + 30 * 60 * 1000);
+  return w;
+}
+
+if (typeof Script !== "undefined") (async () => {
+  const e = cargar();
+  if (config.runsInWidget) {
+    const cfg = actual(e);
+    if (cfg && estaViejo(e.datos[cfg.id], Date.now(), 20)) { await refrescar(e, cfg); await bajarFotos(e); }
+    Script.setWidget(widget(e));
+  } else {
+    await abrirApp(e);
+  }
+  Script.complete();
+})();
