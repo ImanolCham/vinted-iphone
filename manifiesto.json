@@ -1,12 +1,13 @@
 {
-  "numero": 9,
+  "numero": 10,
   "novedades": [
-    "Nuevo botón «Elegir filtros en Vinted» al crear o editar una búsqueda: filtras en Vinted como siempre (categoría, talla, color, material, orden…) y se quedan puestos."
+    "La marca que pongas en su casilla ahora también se busca en Vinted, no solo se filtra.",
+    "Si no sale nada, se ve qué se está buscando y un ejemplo de lo que se ha quitado por la marca."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 81711
+      "longitud": 82485
     },
     {
       "archivo": "Vinted-Actualizar.js",

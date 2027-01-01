@@ -19,7 +19,7 @@ const MOSTRAR = 40; // anuncios que se enseñan por búsqueda
 const PAGINAS = 2; // páginas de resultados que se leen (cada una trae unos 48 anuncios): más datos, mejor precio «normal»
 const MINUTOS_NUEVO = 60; // un anuncio es «Nuevo» si se vio por primera vez hace menos de esto
 const DOMINIO = "www.vinted.es";
-const VERSION = 9; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
+const VERSION = 10; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
 const MANIFIESTO = "https://raw.githubusercontent.com/ImanolCham/vinted-iphone/main/manifiesto.json";
 const HORAS_ENTRE_COMPROBACIONES = 6;
 const HORAS_DETALLE = 6; // likes y valoración del vendedor se vuelven a mirar pasado este tiempo
@@ -139,8 +139,13 @@ function valorar(anuncios, cfg) {
   });
   lista.sort((a, b) => (b.descuento == null ? -9 : b.descuento) - (a.descuento == null ? -9 : a.descuento));
   const cuenta = {};
-  for (const a of anuncios) { const m = motivo(a, cfg); if (m) cuenta[m] = (cuenta[m] || 0) + 1; }
-  return { normal, comparables: comparables.length, total: buenos.length, leidos: anuncios.length, descartes: Object.entries(cuenta).sort((a, b) => b[1] - a[1]), lista };
+  let ejemplo = null; // un anuncio quitado por la marca, para ver qué dice Vinted de él
+  for (const a of anuncios) {
+    const m = motivo(a, cfg);
+    if (m) cuenta[m] = (cuenta[m] || 0) + 1;
+    if (m === "la marca" && !ejemplo) ejemplo = { titulo: a.titulo, marca: a.marca };
+  }
+  return { normal, comparables: comparables.length, total: buenos.length, leidos: anuncios.length, ejemplo, descartes: Object.entries(cuenta).sort((a, b) => b[1] - a[1]), lista };
 }
 
 function dinero(n) {
@@ -229,7 +234,10 @@ function resumenFiltros(extra) {
 
 // La dirección que se lee en Vinted para esa búsqueda y esa página.
 function urlBusqueda(cfg, n) {
-  return "https://" + DOMINIO + "/catalog?" + (cfg.texto ? "search_text=" + encodeURIComponent(cfg.texto) + "&" : "") +
+  // Con una sola marca puesta, se le pide también a Vinted: si no, se filtraría entre anuncios de cualquier marca.
+  const marca = (cfg.marcas || []).length === 1 && !/(^|&)brand_ids/.test(cfg.extra || "") ? cfg.marcas[0] : "";
+  const texto = marca && !sinAcentos(cfg.texto).includes(sinAcentos(marca)) ? (marca + " " + (cfg.texto || "")).trim() : cfg.texto;
+  return "https://" + DOMINIO + "/catalog?" + (texto ? "search_text=" + encodeURIComponent(texto) + "&" : "") +
     [/(^|&)order=/.test(cfg.extra || "") ? "" : "order=newest_first", cfg.minPrecio != null ? "price_from=" + cfg.minPrecio : "", cfg.maxPrecio != null ? "price_to=" + cfg.maxPrecio : "", cfg.extra || "", n > 1 ? "page=" + n : ""].filter(Boolean).join("&");
 }
 
@@ -440,7 +448,7 @@ function paraPagina(e, o) {
     hoy: o.hoy,
     nueva: o.nueva || null,
     inv: { error: o.invError || "", resumen: resumenInventario(o.inv || []), articulos: (o.inv || []).map((a) => articuloParaPagina(a, o.hoy, o.fotoInv ? o.fotoInv(a.id) : null)).sort((a, b) => (b.venta ? b.venta.fecha : b.compra.fecha).localeCompare(a.venta ? a.venta.fecha : a.compra.fecha)) },
-    resumen: v ? { nuevos: v.lista.filter((a) => esNuevo(a, o.ahora)).length, total: v.total, leidos: v.leidos, descartes: v.descartes, normal: v.normal == null ? null : (cfg.porMl ? v.normal * 100 : v.normal), porMl: !!cfg.porMl, hace: haceTexto(o.ahora - v.hora), gangas: v.lista.filter((a) => a.ganga).length } : null,
+    resumen: v ? { nuevos: v.lista.filter((a) => esNuevo(a, o.ahora)).length, total: v.total, leidos: v.leidos, descartes: v.descartes, ejemplo: v.ejemplo, buscado: cfg.texto, normal: v.normal == null ? null : (cfg.porMl ? v.normal * 100 : v.normal), porMl: !!cfg.porMl, hace: haceTexto(o.ahora - v.hora), gangas: v.lista.filter((a) => a.ganga).length } : null,
     lista: v ? v.lista.slice(0, MOSTRAR).map((a) => ({ id: a.id, titulo: a.titulo, precio: a.precio, total: a.total, marca: a.marca, estado: a.estado, talla: a.talla, ml: a.ml, descuento: a.descuento, ganga: a.ganga, nuevo: esNuevo(a, o.ahora), foto: a.foto, img: o.fotoDe ? o.fotoDe(a.id) : null, likes: dd(a.id).likes, rep: dd(a.id).rep, n: dd(a.id).n, pro: !!dd(a.id).pro })) : [],
   };
 }
@@ -685,7 +693,8 @@ function carta(a) {
 var CARTAS = {};
 function porQueNada(r) {
   if (!r.leidos) return "Vinted no ha dado anuncios para esta búsqueda.";
-  return "Vinted ha dado " + r.leidos + " anuncios y ninguno pasa tus filtros: " + r.descartes.map(function (d) { return d[1] + " por " + d[0]; }).join(", ") + ".<br>Quita filtros en «⋯».";
+  return "Vinted ha dado " + r.leidos + " anuncios y ninguno pasa tus filtros: " + r.descartes.map(function (d) { return d[1] + " por " + d[0]; }).join(", ") + ".<br>Buscando «" + esc(r.buscado) + "»." +
+    (r.ejemplo ? "<br>Uno quitado por la marca: «" + esc(r.ejemplo.titulo) + "», marca «" + esc(r.ejemplo.marca || "sin marca") + "»." : "") + "<br>Quita filtros en «⋯».";
 }
 function rejilla() {
   var r = $("rejilla"), antes = CARTAS, quedan = {}, l = S.actual ? S.lista.filter(function (a) { return !S.solo || a.ganga; }) : [];
