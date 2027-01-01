@@ -1,17 +1,16 @@
 {
-  "numero": 10,
+  "numero": 11,
   "novedades": [
-    "La marca que pongas en su casilla ahora también se busca en Vinted, no solo se filtra.",
-    "Si no sale nada, se ve qué se está buscando y un ejemplo de lo que se ha quitado por la marca."
+    "Pestaña Favoritos: guarda anuncios con el ♡, pegando un enlace copiado de Vinted o compartiéndolos. Avisa si bajan de precio."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 82485
+      "longitud": 93170
     },
     {
       "archivo": "Vinted-Actualizar.js",
-      "longitud": 4140
+      "longitud": 4493
     }
   ]
 }

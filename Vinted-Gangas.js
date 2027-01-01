@@ -19,7 +19,7 @@ const MOSTRAR = 40; // anuncios que se enseñan por búsqueda
 const PAGINAS = 2; // páginas de resultados que se leen (cada una trae unos 48 anuncios): más datos, mejor precio «normal»
 const MINUTOS_NUEVO = 60; // un anuncio es «Nuevo» si se vio por primera vez hace menos de esto
 const DOMINIO = "www.vinted.es";
-const VERSION = 10; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
+const VERSION = 11; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
 const MANIFIESTO = "https://raw.githubusercontent.com/ImanolCham/vinted-iphone/main/manifiesto.json";
 const HORAS_ENTRE_COMPROBACIONES = 6;
 const HORAS_DETALLE = 6; // likes y valoración del vendedor se vuelven a mirar pasado este tiempo
@@ -425,6 +425,29 @@ function leerDetalle(html) {
 }
 
 // ¿Hay una versión más nueva publicada? Devuelve { numero, novedades } o null.
+// ---------- Favoritos ----------
+// El número del anuncio en un enlace de Vinted (o en el texto que se comparte desde su app).
+function idDeEnlace(t) {
+  const m = String(t || "").match(/vinted\.[a-z.]+\/items\/(\d+)/i);
+  return m ? m[1] : null;
+}
+
+// Título, foto y precio de la página de un anuncio. El precio solo de donde se sabe que es el de ESE anuncio (sus metadatos):
+// en la página salen precios de otros, y avisar de una bajada falsa es peor que no decir nada.
+function leerFicha(html) {
+  const h = String(html || "");
+  const meta = (n) => {
+    const m = h.match(new RegExp('<meta[^>]+property="' + n + '"[^>]+content="([^"]*)"', "i"));
+    return m ? quitarEntidades(m[1]).trim() : "";
+  };
+  let precio = numero(meta("product:price:amount") || meta("og:price:amount") || "");
+  if (precio == null) {
+    const m = h.match(/"offers"\s*:\s*\{[^{}]*?"price"\s*:\s*"?(\d+(?:\.\d+)?)/);
+    precio = m ? parseFloat(m[1]) : null;
+  }
+  return { titulo: meta("og:title").replace(/\s*\|\s*Vinted\s*$/i, ""), foto: meta("og:image") || null, precio };
+}
+
 function hayVersionNueva(texto, actual) {
   let m;
   try { m = JSON.parse(texto); } catch (e) { return null; }
@@ -444,7 +467,9 @@ function paraPagina(e, o) {
     solo: !!o.solo,
     ocupado: !!o.ocupado,
     mensaje: o.mensaje || "",
-    vista: o.vista === "inventario" ? "inventario" : "gangas",
+    vista: ["inventario", "favoritos"].includes(o.vista) ? o.vista : "gangas",
+    favs: (o.favs || []).slice().reverse().map((f) => ({ id: f.id, titulo: f.titulo, precio: f.precio, marca: f.marca || "", estado: f.estado || "", talla: f.talla || "", foto: f.foto || null, img: o.fotoFav ? o.fotoFav(f.id) : null, fuera: !!f.fuera, cambio: f.precio != null && f.guardado != null ? Math.round((f.precio - f.guardado) * 100) / 100 : 0 })),
+    favError: o.favError || "",
     hoy: o.hoy,
     nueva: o.nueva || null,
     inv: { error: o.invError || "", resumen: resumenInventario(o.inv || []), articulos: (o.inv || []).map((a) => articuloParaPagina(a, o.hoy, o.fotoInv ? o.fotoInv(a.id) : null)).sort((a, b) => (b.venta ? b.venta.fecha : b.compra.fecha).localeCompare(a.venta ? a.venta.fecha : a.compra.fecha)) },
@@ -503,6 +528,9 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 .pagas{font-size:12px;color:var(--tenue)}
 .titulo{margin-top:4px;font-size:13px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .meta{margin-top:2px;font-size:12px;color:var(--tenue);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fav{position:absolute;right:8px;top:48px;width:32px;height:32px;border-radius:16px;background:rgba(0,0,0,.6);color:#fff;font-size:18px;line-height:32px;text-align:center}.fav.on{color:#ff5a6e}
+#fav-lista .fav{top:8px}
+#v-favoritos .barra{padding-top:10px}
 .comprar{position:absolute;right:8px;top:8px;width:32px;height:32px;border-radius:16px;background:rgba(0,0,0,.6);color:#fff;font-size:20px;line-height:32px;text-align:center}
 .tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:12px}
 .tile{background:var(--hoja);border:1px solid var(--linea);border-radius:12px;padding:10px 12px}
@@ -544,7 +572,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 </style></head><body>
 <header>
   <div class="fila"><h1 id="titulo">Gangas</h1><button class="icono" id="b-act" data-acc="actualizar" aria-label="Actualizar">↻</button></div>
-  <nav class="tabs"><button class="tab" id="t-gangas" data-acc="ver" data-v="gangas">Gangas</button><button class="tab" id="t-inventario" data-acc="ver" data-v="inventario">Inventario</button></nav>
+  <nav class="tabs"><button class="tab" id="t-gangas" data-acc="ver" data-v="gangas">Gangas</button><button class="tab" id="t-favoritos" data-acc="ver" data-v="favoritos">Favoritos</button><button class="tab" id="t-inventario" data-acc="ver" data-v="inventario">Inventario</button></nav>
   <nav class="chips" id="chips"></nav>
 </header>
 <div class="aviso" id="aviso" style="display:none"></div>
@@ -552,6 +580,10 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 <div id="v-gangas">
   <div class="estado" id="estado"></div>
   <main class="rejilla" id="rejilla"></main>
+</div>
+<div id="v-favoritos" style="display:none">
+  <div class="barra"><button class="pildora" id="fav-pegar" data-acc="fav-pegar">＋ Pegar enlace copiado</button></div>
+  <main class="rejilla" id="fav-lista"></main>
 </div>
 <div id="v-inventario" style="display:none">
   <div class="tiles" id="inv-res"></div>
@@ -629,6 +661,7 @@ function poner(el, h) { if (el.puesto === h) return false; el.puesto = h; el.inn
 // Las fotos pesan y llegan una sola vez: aquí se quedan, y se ponen de nuevo cuando llega lo demás.
 var FOTOS = {};
 function conFotos(e) {
+  e.favs.forEach(function (a) { a.img = FOTOS["f" + a.id] = a.img || FOTOS["f" + a.id] || null; });
   e.lista.forEach(function (a) { a.img = FOTOS["a" + a.id] = a.img || FOTOS["a" + a.id] || a.foto || null; });
   e.inv.articulos.forEach(function (a) { a.img = FOTOS["i" + a.id] = a.img || FOTOS["i" + a.id] || null; });
   return e;
@@ -639,12 +672,12 @@ function avisar(m) { fallo = m + " (versión " + S.version + ")"; var av = $("av
 window.onerror = function (m) { avisar("Algo ha fallado: " + m); };
 function pintar(nuevo) {
   if (nuevo) S = conFotos(nuevo);
-  var inv = S.vista === "inventario";
-  $("v-gangas").style.display = inv ? "none" : "block"; $("v-inventario").style.display = inv ? "block" : "none";
-  $("chips").style.display = inv ? "none" : "flex"; $("b-act").style.display = inv ? "none" : "block";
-  $("t-gangas").className = "tab" + (inv ? "" : " on"); $("t-inventario").className = "tab" + (inv ? " on" : "");
-  $("titulo").textContent = inv ? "Inventario" : "Gangas";
-  if (inv) { invVista(); estado(); } else { chips(); estado(); rejilla(); }
+  var inv = S.vista === "inventario", fav = S.vista === "favoritos", gangas = !inv && !fav;
+  $("v-gangas").style.display = gangas ? "block" : "none"; $("v-inventario").style.display = inv ? "block" : "none"; $("v-favoritos").style.display = fav ? "block" : "none";
+  $("chips").style.display = gangas ? "flex" : "none"; $("b-act").style.display = gangas ? "block" : "none";
+  $("t-gangas").className = "tab" + (gangas ? " on" : ""); $("t-favoritos").className = "tab" + (fav ? " on" : ""); $("t-inventario").className = "tab" + (inv ? " on" : "");
+  $("titulo").textContent = inv ? "Inventario" : fav ? "Favoritos" : "Gangas";
+  if (inv) { invVista(); estado(); } else if (fav) { favVista(); estado(); } else { chips(); estado(); rejilla(); }
 }
 function chips() {
   var h = S.busquedas.map(function (b) { return '<button class="chip' + (b.id === S.actual ? " on" : "") + '" data-acc="cambiar" data-id="' + esc(b.id) + '">' + esc(b.nombre) + "</button>"; }).join("");
@@ -681,12 +714,24 @@ function vendedor(a) {
   if (a.pro) t.push("Pro");
   return t.join(" · ");
 }
+function esFav(id) { return S.favs.some(function (f) { return f.id === id; }); }
+function corazon(id) { var si = esFav(id); return '<button class="fav' + (si ? " on" : "") + '" data-acc="fav" data-id="' + esc(id) + '" aria-label="' + (si ? "Quitar de favoritos" : "Guardar en favoritos") + '">' + (si ? "♥" : "♡") + "</button>"; }
+function favVista() {
+  var h = S.favError ? '<div class="aviso" style="grid-column:1/-1">' + esc(S.favError) + "</div>" : "";
+  if (!S.favs.length) h += '<div class="vacio" style="grid-column:1/-1">Todavía no hay favoritos.<br>Toca el ♡ de un anuncio, o en Vinted: Compartir → Copiar enlace, y aquí «Pegar enlace copiado».</div>';
+  h += S.favs.map(function (a) {
+    var cambio = a.fuera ? '<span class="chapa caro">Ya no está</span>' : a.cambio < 0 ? '<span class="chapa ganga">Ha bajado ' + euros(-a.cambio) + "</span>" : a.cambio > 0 ? '<span class="chapa caro">Ha subido ' + euros(a.cambio) + "</span>" : "";
+    var meta = [a.marca, a.estado, a.talla ? "talla " + a.talla : ""].filter(Boolean).join(" · ");
+    return '<a class="carta" data-acc="abrir" data-id="' + esc(a.id) + '"><div class="foto">' + (a.img || a.foto ? '<img alt="" src="' + esc(a.img || a.foto) + '">' : "") + cambio + corazon(a.id) + '</div><div class="texto"><div class="precio">' + (a.precio == null ? "Precio sin leer" : euros(a.precio)) + '</div><div class="titulo">' + esc(a.titulo || "Anuncio " + a.id) + '</div><div class="meta">' + esc(meta) + "</div></div></a>";
+  }).join("");
+  poner($("fav-lista"), h);
+}
 function carta(a) {
   var pagas = [];
   if (a.total != null && a.total !== a.precio) pagas.push("pagas " + euros(a.total));
   if (a.ml) pagas.push(a.ml + " ml");
   var meta = [a.marca, a.estado, a.talla ? "talla " + a.talla : ""].filter(Boolean).join(" · ");
-  return '<a class="carta' + (a.ganga ? " ganga" : "") + '" data-acc="abrir" data-id="' + esc(a.id) + '"><div class="foto">' + (a.img ? '<img alt="" src="' + esc(a.img) + '">' : "") + (a.nuevo ? '<span class="nuevo">Nuevo</span>' : "") + chapa(a) + '<button class="comprar" data-acc="compre" data-id="' + esc(a.id) + '" aria-label="Lo he comprado">＋</button>' + '</div><div class="texto"><div class="precio">' + euros(a.precio) + '</div><div class="pagas">' + esc(pagas.join(" · ")) + '</div><div class="titulo">' + esc(a.titulo) + '</div><div class="meta">' + esc(meta) + '</div><div class="vend"></div></div></a>';
+  return '<a class="carta' + (a.ganga ? " ganga" : "") + '" data-acc="abrir" data-id="' + esc(a.id) + '"><div class="foto">' + (a.img ? '<img alt="" src="' + esc(a.img) + '">' : "") + (a.nuevo ? '<span class="nuevo">Nuevo</span>' : "") + chapa(a) + '<button class="comprar" data-acc="compre" data-id="' + esc(a.id) + '" aria-label="Lo he comprado">＋</button>' + corazon(a.id) + '</div><div class="texto"><div class="precio">' + euros(a.precio) + '</div><div class="pagas">' + esc(pagas.join(" · ")) + '</div><div class="titulo">' + esc(a.titulo) + '</div><div class="meta">' + esc(meta) + '</div><div class="vend"></div></div></a>';
 }
 // Cada recuadro se hace una vez y se queda en su sitio: solo se rehace el que trae algo distinto, y los likes y el vendedor se
 // escriben dentro. Si se rehicieran todos cada vez que llega un dato, las fotos parpadearían.
@@ -843,6 +888,8 @@ function acc(a, d) {
   else if (a === "actualizar-app") ir("actualizar-app/");
   else if (a === "ver") { S.vista = d.v; pintar(); ir("vista/" + d.v); }
   else if (a === "compre") { var x = S.lista.filter(function (y) { return y.id === d.id; })[0]; if (x) abrirArt(null, { desde: x.id, nombre: x.titulo, precio: x.precio, gastos: x.total != null && x.total > x.precio ? Math.round((x.total - x.precio) * 100) / 100 : 0, foto: x.foto }); }
+  else if (a === "fav") ir("fav/" + encodeURIComponent(d.id));
+  else if (a === "fav-pegar") ir("fav-pegar/");
   else if (a === "filtro") { filtroInv = d.f; invVista(); }
   else if (a === "art-nuevo") abrirArt(null, null);
   else if (a === "art-copiar") ir("art-copiar/");
@@ -868,7 +915,7 @@ pintar(S);
 </script></body></html>`;
 
 if (typeof module !== "undefined") {
-  module.exports = { resumenFiltros, motivo, leerDetalle, leerEnlace, urlBusqueda, ESTADOS, leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, sinRepetidas, estaViejo, hayVersionNueva, VERSION, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
+  module.exports = { idDeEnlace, leerFicha, resumenFiltros, motivo, leerDetalle, leerEnlace, urlBusqueda, ESTADOS, leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, sinRepetidas, estaViejo, hayVersionNueva, VERSION, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
 }
 
 // ---------- Lo que se ejecuta en el iPhone ----------
@@ -879,6 +926,8 @@ const ARCHIVO = fm ? fm.joinPath(CARPETA, "estado.json") : "";
 const FOTOS = fm ? fm.joinPath(CARPETA, "fotos") : "";
 const INV = fm ? fm.joinPath(CARPETA, "inventario.json") : "";
 const INV_COPIA = fm ? fm.joinPath(CARPETA, "inventario-copia.json") : "";
+const FAV = fm ? fm.joinPath(CARPETA, "favoritos.json") : "";
+const FOTOS_FAV = fm ? fm.joinPath(CARPETA, "fotos-favoritos") : "";
 const FOTOS_INV = fm ? fm.joinPath(CARPETA, "fotos-inventario") : "";
 
 function cargar() {
@@ -887,7 +936,7 @@ function cargar() {
     if (!fm.fileExists(FOTOS)) fm.createDirectory(FOTOS, true);
     if (!fm.fileExists(FOTOS_INV)) fm.createDirectory(FOTOS_INV, true);
     const e = JSON.parse(fm.readString(ARCHIVO));
-    if (Array.isArray(e.busquedas)) return { ...sinRepetidas(e), datos: e.datos || {}, solo: !!e.solo, vista: e.vista === "inventario" ? "inventario" : "gangas", comprobada: Number(e.comprobada) || 0, nueva: e.nueva || null, detalles: e.detalles && typeof e.detalles === "object" ? e.detalles : {} };
+    if (Array.isArray(e.busquedas)) return { ...sinRepetidas(e), datos: e.datos || {}, solo: !!e.solo, vista: ["inventario", "favoritos"].includes(e.vista) ? e.vista : "gangas", comprobada: Number(e.comprobada) || 0, nueva: e.nueva || null, detalles: e.detalles && typeof e.detalles === "object" ? e.detalles : {} };
   } catch (err) { /* primera vez o archivo roto: se empieza de cero */ }
   return { busquedas: BUSQUEDAS_INICIALES.map((b) => Object.assign({}, b)), actual: BUSQUEDAS_INICIALES[0].id, datos: {}, solo: false, vista: "gangas", comprobada: 0, nueva: null, detalles: {} };
 }
@@ -1074,6 +1123,71 @@ async function guardarFotoInv(id, desde, url) {
   } catch (err) { /* sin foto */ }
 }
 
+// ---- favoritos en el iPhone ----
+function cargarFavoritos() {
+  try {
+    if (!fm.fileExists(FAV)) return { ok: true, lista: [] };
+    const x = JSON.parse(fm.readString(FAV));
+    if (Array.isArray(x.favoritos)) return { ok: true, lista: x.favoritos.filter((f) => f && /^\d+$/.test(f.id)) };
+  } catch (err) { /* no se pisa */ }
+  return { ok: false, lista: [], aviso: "No se han podido leer tus favoritos. No se ha tocado el archivo." };
+}
+function guardarFavoritos(lista) {
+  try {
+    if (!fm.fileExists(CARPETA)) fm.createDirectory(CARPETA, true);
+    fm.writeString(FAV, JSON.stringify({ version: 1, favoritos: lista }));
+    return true;
+  } catch (err) { console.log("No se pudieron guardar los favoritos: " + err.message); return false; }
+}
+const rutaFotoFav = (id) => fm.joinPath(FOTOS_FAV, id + ".img");
+function fotoFavorito(id) {
+  try { return fm.fileExists(rutaFotoFav(id)) ? "data:image/webp;base64," + fm.read(rutaFotoFav(id)).toBase64String() : null; } catch (err) { return null; }
+}
+async function guardarFotoFav(id, url) {
+  try {
+    if (!fm.fileExists(FOTOS_FAV)) fm.createDirectory(FOTOS_FAV, true);
+    if (fm.fileExists(rutaFoto(id))) fm.write(rutaFotoFav(id), fm.read(rutaFoto(id)));
+    else if (url) await bajarFoto(url, rutaFotoFav(id));
+  } catch (err) { /* sin foto */ }
+}
+// Lo que se sabe de un anuncio del que solo hay el número: se abre su página. Con anuncio quitado, «fuera».
+async function consultarAnuncio(id) {
+  try {
+    const p = await bajarPagina("https://" + DOMINIO + "/");
+    const r = await bajarPagina("https://" + DOMINIO + "/items/" + id, { Cookie: p.cookies.map((c) => c.name + "=" + c.value).join("; ") });
+    if (r.estado === 404 || r.estado === 410) return { fuera: true };
+    return r.estado === 200 ? leerFicha(r.texto) : null;
+  } catch (err) { return null; }
+}
+// Junta lo leído con el favorito: no borra lo que ya se sabía y recuerda el precio que tenía al guardarlo.
+function ponerAlDia(f, ficha) {
+  const n = Object.assign({}, f, { visto: Date.now(), fuera: !!ficha.fuera });
+  if (!n.titulo && ficha.titulo) n.titulo = ficha.titulo;
+  if (!n.foto && ficha.foto) n.foto = ficha.foto;
+  if (ficha.precio != null) { n.precio = ficha.precio; if (n.guardado == null) n.guardado = ficha.precio; }
+  return n;
+}
+function nuevoFavorito(id, datos) {
+  const d = datos || {};
+  return { id, titulo: d.titulo || "", marca: d.marca || "", estado: d.estado || "", talla: d.talla || "", foto: d.foto || null, precio: d.precio == null ? null : d.precio, guardado: d.precio == null ? null : d.precio, visto: datos ? Date.now() : 0 };
+}
+
+// Compartido desde la app de Vinted (o desde un Atajo): se guarda sin abrir nada más.
+async function compartido(texto) {
+  const avisar = async (titulo, mensaje) => { const a = new Alert(); a.title = titulo; a.message = mensaje; a.addAction("Vale"); await a.present(); };
+  const id = idDeEnlace(texto);
+  if (!id) return avisar("No es un anuncio de Vinted", "He recibido: " + String(texto).slice(0, 200));
+  const carga = cargarFavoritos();
+  if (!carga.ok) return avisar("No se ha podido guardar", carga.aviso);
+  if (carga.lista.some((f) => f.id === id)) return avisar("Ya estaba en Favoritos", "Ábrelo en Vinted-Gangas, pestaña Favoritos.");
+  const ficha = await consultarAnuncio(id);
+  const f = ponerAlDia(nuevoFavorito(id), ficha || {});
+  if (!ficha) f.visto = 0;
+  await guardarFotoFav(id, f.foto);
+  if (!guardarFavoritos([...carga.lista, f])) return avisar("No se ha podido guardar", "Vuelve a intentarlo.");
+  return avisar("Guardado en Favoritos", (f.titulo || "Anuncio " + id) + (f.precio == null ? "" : "\n" + dinero(f.precio)));
+}
+
 // Mira (como mucho cada pocas horas) si hay versión nueva; true si hay algo que enseñar o quitar.
 async function comprobarVersion(e, sigue) {
   const ahora = Date.now();
@@ -1100,11 +1214,13 @@ async function abrirApp(e) {
   const carga = cargarInventario();
   const inv = carga.inv;
   let invAviso = carga.aviso || "";
+  const cargaFav = cargarFavoritos();
+  let favs = cargaFav.lista;
 
   // Las fotos pesan: la de cada anuncio (y la de cada artículo) se manda una vez y la página la recuerda.
   const mandadas = new Set();
   const unaVez = (leer, clave) => (id) => { if (mandadas.has(clave + id)) return null; mandadas.add(clave + id); return leer(id); };
-  const estadoPagina = () => paraPagina(e, { ocupado, mensaje, nueva: e.nueva && e.nueva.numero > VERSION ? e.nueva : null, solo: e.solo, vista: e.vista, ahora: Date.now(), hoy: hoyISO(new Date()), fotoDe: unaVez(fotoGuardada, "a"), detalleDe: (id) => e.detalles[id], inv: inv.articulos, invError: invAviso, fotoInv: unaVez(fotoInventario, "i") });
+  const estadoPagina = () => paraPagina(e, { ocupado, mensaje, nueva: e.nueva && e.nueva.numero > VERSION ? e.nueva : null, solo: e.solo, vista: e.vista, ahora: Date.now(), hoy: hoyISO(new Date()), fotoDe: unaVez(fotoGuardada, "a"), detalleDe: (id) => e.detalles[id], inv: inv.articulos, invError: invAviso, fotoInv: unaVez(fotoInventario, "i"), favs, fotoFav: unaVez(fotoFavorito, "f"), favError: cargaFav.aviso });
 
   // A la página se le habla desde que está a la vista (antes se queda en negro) hasta que se cierra.
   let yaSeVe, alCerrar;
@@ -1215,10 +1331,62 @@ async function abrirApp(e) {
     } finally { eligiendo = false; }
   }
 
+  // Se vuelve a leer el archivo antes de escribir: mientras tanto se puede haber compartido algo desde Vinted.
+  function cambiarFavoritos(como) {
+    const c = cargarFavoritos();
+    if (!c.ok) return false;
+    const lista = como(c.lista);
+    if (!guardarFavoritos(lista)) return false;
+    favs = lista;
+    return true;
+  }
+  const noGuarda = async () => { mensaje = "No se ha podido guardar el favorito."; await empujar(); mensaje = ""; };
+  async function alternarFavorito(id) {
+    if (favs.some((f) => f.id === id)) {
+      if (!cambiarFavoritos((l) => l.filter((f) => f.id !== id))) return noGuarda();
+      try { fm.remove(rutaFotoFav(id)); } catch (err) { /* no había */ }
+      return empujar();
+    }
+    let datos = null;
+    for (const d of Object.values(e.datos)) datos = datos || d.anuncios.find((a) => a.id === id);
+    if (!cambiarFavoritos((l) => [...l.filter((f) => f.id !== id), nuevoFavorito(id, datos)])) return noGuarda();
+    await empujar();
+    await guardarFotoFav(id, datos && datos.foto);
+    mandadas.delete("f" + id);
+    await empujar();
+  }
+  // En la pestaña Favoritos: se mira de uno en uno si han cambiado de precio o ya no están.
+  let mirando = false;
+  async function mirarFavoritos() {
+    if (mirando) return;
+    mirando = true;
+    try {
+      const hechos = new Set();
+      while (!cerrada && e.vista === "favoritos") {
+        const f = favs.find((x) => !hechos.has(x.id) && Date.now() - (x.visto || 0) > HORAS_DETALLE * 3600000);
+        if (!f || hechos.size >= DETALLES_POR_VEZ) return;
+        if (hechos.size) await dormir(1200);
+        hechos.add(f.id);
+        const ficha = await consultarAnuncio(f.id);
+        if (!ficha) return;
+        cambiarFavoritos((l) => l.map((x) => (x.id === f.id ? ponerAlDia(x, ficha) : x)));
+        const n = favs.find((x) => x.id === f.id);
+        if (n && n.foto && !fm.fileExists(rutaFotoFav(n.id))) { await guardarFotoFav(n.id, n.foto); mandadas.delete("f" + n.id); }
+        await empujar();
+      }
+    } finally { mirando = false; }
+  }
+
   async function atender(que, resto) {
     if (que === "abrir") Safari.open("https://" + DOMINIO + "/items/" + resto);
     else if (que === "actualizar") await refrescarAhora();
     else if (que === "elegir") await elegir(JSON.parse(resto));
+    else if (que === "fav") await alternarFavorito(resto);
+    else if (que === "fav-pegar") {
+      const id = idDeEnlace(Pasteboard.pasteString());
+      if (!id) { mensaje = "En lo copiado no hay un enlace de un anuncio de Vinted."; await empujar(); mensaje = ""; return; }
+      if (!favs.some((f) => f.id === id)) { await alternarFavorito(id); await mirarFavoritos(); }
+    }
     else if (que === "solo") { e.solo = resto === "1"; guardar(e); }
     else if (que === "cambiar") {
       if (!e.busquedas.some((b) => b.id === resto)) return;
@@ -1244,7 +1412,8 @@ async function abrirApp(e) {
     } else if (que === "actualizar-app") {
       Safari.open("scriptable:///run/Vinted-Actualizar");
     } else if (que === "vista") {
-      e.vista = resto === "inventario" ? "inventario" : "gangas"; guardar(e);
+      e.vista = resto === "inventario" || resto === "favoritos" ? resto : "gangas"; guardar(e);
+      if (e.vista === "favoritos") aparte(mirarFavoritos());
     } else if (que === "art-guardar" || que === "art-vender") {
       let c;
       try { c = JSON.parse(resto); } catch (err) { return; }
@@ -1321,6 +1490,7 @@ async function abrirApp(e) {
     yaSeVe();
     recoger().catch(decirFallo);
     aparte(comprobarVersion(e, () => !cerrada).then((cambio) => (cambio ? empujar() : null))); // sin esperar: no retrasa nada
+    if (e.vista === "favoritos") aparte(mirarFavoritos());
     await alDia();
   } catch (err) { await decirFallo(err); }
   await presentada;
@@ -1356,7 +1526,9 @@ function widget(e) {
 
 if (typeof Script !== "undefined") (async () => {
   const e = cargar();
-  if (config.runsInWidget) {
+  const recibido = [...((args && args.urls) || []), ...((args && args.plainTexts) || [])].join(" ").trim();
+  if (recibido) await compartido(recibido);
+  else if (config.runsInWidget) {
     const cfg = actual(e);
     if (cfg && estaViejo(e.datos[cfg.id], Date.now(), 20)) { await refrescar(e, cfg); await bajarFotos(e); }
     Script.setWidget(widget(e));
