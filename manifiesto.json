@@ -1,14 +1,12 @@
 {
-  "numero": 8,
+  "numero": 9,
   "novedades": [
-    "Salen más anuncios: la marca ya no tiene que estar en el título, y «jersey» encuentra también suéter, pull o sweater.",
-    "Un anuncio que no dice la talla ya no se descarta.",
-    "Si no sale nada, te dice cuántos anuncios había y por qué filtro se han quitado."
+    "Nuevo botón «Elegir filtros en Vinted» al crear o editar una búsqueda: filtras en Vinted como siempre (categoría, talla, color, material, orden…) y se quedan puestos."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 77147
+      "longitud": 81711
     },
     {
       "archivo": "Vinted-Actualizar.js",

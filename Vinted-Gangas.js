@@ -19,7 +19,7 @@ const MOSTRAR = 40; // anuncios que se enseñan por búsqueda
 const PAGINAS = 2; // páginas de resultados que se leen (cada una trae unos 48 anuncios): más datos, mejor precio «normal»
 const MINUTOS_NUEVO = 60; // un anuncio es «Nuevo» si se vio por primera vez hace menos de esto
 const DOMINIO = "www.vinted.es";
-const VERSION = 8; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
+const VERSION = 9; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
 const MANIFIESTO = "https://raw.githubusercontent.com/ImanolCham/vinted-iphone/main/manifiesto.json";
 const HORAS_ENTRE_COMPROBACIONES = 6;
 const HORAS_DETALLE = 6; // likes y valoración del vendedor se vuelven a mirar pasado este tiempo
@@ -185,14 +185,16 @@ function idDe(nombre, existentes) {
 }
 
 const ESTADOS = ["Nuevo con etiquetas", "Nuevo sin etiquetas", "Muy bueno", "Bueno", "Satisfactorio"];
-const PARAMETROS_SUELTOS = /^(page|order|time|search_id|search_session_id|disabled_personalization|catalog_from|currency|per_page|brand_from_suggestions|search_by_image_uuid|search_text|price_from|price_to)$/;
+const PARAMETROS_SUELTOS = /^(page|time|search_id|search_session_id|disabled_personalization|catalog_from|currency|per_page|brand_from_suggestions|search_by_image_uuid|search_text|price_from|price_to)$/;
 
 // Una dirección de búsqueda de Vinted (copiada del navegador): saca qué se busca, los precios y el resto de filtros (categoría, color…).
 function leerEnlace(t) {
   const s = String(t || "").trim();
   if (!s) return { ok: true, texto: "", extra: "", precioMin: null, precioMax: null };
-  const corte = s.indexOf("?");
-  if (!/vinted\./i.test(s) || corte < 0) return { ok: false };
+  const corte = s.indexOf("?") < 0 ? s.length : s.indexOf("?");
+  // Vinted pone a veces la categoría o la marca en la propia dirección: /catalog/79-jerseis, /brand/304-lacoste
+  const ruta = s.slice(0, corte).match(/\/(catalog|brand)\/(\d+)/);
+  if (!/vinted\./i.test(s) || (corte === s.length && !ruta)) return { ok: false };
   const des = (x) => { try { return decodeURIComponent(String(x).replace(/\+/g, " ")); } catch (e) { return String(x); } };
   const out = { ok: true, texto: "", extra: [], precioMin: null, precioMax: null };
   for (const par of s.slice(corte + 1).split("#")[0].split("&")) {
@@ -202,17 +204,33 @@ function leerEnlace(t) {
     if (k === "search_text") out.texto = v.trim();
     else if (k === "price_from") out.precioMin = numero(v);
     else if (k === "price_to") out.precioMax = numero(v);
+    else if (k === "order" && v === "newest_first") continue; // es el de siempre
     else if (!PARAMETROS_SUELTOS.test(k) && /^[a-z_]+(\[\])?$/.test(k) && /^[\w.,-]*$/.test(v)) out.extra.push(encodeURIComponent(k) + "=" + encodeURIComponent(v));
+  }
+  if (ruta) {
+    const clave = encodeURIComponent(ruta[1] === "brand" ? "brand_ids[]" : "catalog[]");
+    if (!out.extra.some((x) => x.startsWith(clave + "="))) out.extra.unshift(clave + "=" + ruta[2]);
   }
   out.extra = out.extra.join("&");
   return out;
 }
 
+// Qué filtros de Vinted lleva una búsqueda, dicho en cristiano.
+const NOMBRES_FILTRO = { catalog: ["categoría", "categorías"], brand_ids: ["marca", "marcas"], size_ids: ["talla", "tallas"], color_ids: ["color", "colores"], status_ids: ["estado", "estados"], material_ids: ["material", "materiales"], order: ["orden", "orden"] };
+function resumenFiltros(extra) {
+  const cuenta = {};
+  for (const par of String(extra || "").split("&").filter(Boolean)) {
+    const k = decodeURIComponent(par.split("=")[0]).replace(/\[\]$/, "").replace(/^catalog_ids$/, "catalog");
+    const n = NOMBRES_FILTRO[k] ? k : "otro";
+    cuenta[n] = (cuenta[n] || 0) + 1;
+  }
+  return Object.keys(cuenta).map((k) => (k === "otro" ? cuenta[k] + (cuenta[k] === 1 ? " filtro más" : " filtros más") : cuenta[k] === 1 ? NOMBRES_FILTRO[k][0] : cuenta[k] + " " + NOMBRES_FILTRO[k][1])).join(", ");
+}
+
 // La dirección que se lee en Vinted para esa búsqueda y esa página.
 function urlBusqueda(cfg, n) {
-  return "https://" + DOMINIO + "/catalog?" + (cfg.texto ? "search_text=" + encodeURIComponent(cfg.texto) + "&" : "") + "order=newest_first" +
-    (cfg.minPrecio != null ? "&price_from=" + cfg.minPrecio : "") + (cfg.maxPrecio != null ? "&price_to=" + cfg.maxPrecio : "") +
-    (cfg.extra ? "&" + cfg.extra : "") + (n > 1 ? "&page=" + n : "");
+  return "https://" + DOMINIO + "/catalog?" + (cfg.texto ? "search_text=" + encodeURIComponent(cfg.texto) + "&" : "") +
+    [/(^|&)order=/.test(cfg.extra || "") ? "" : "order=newest_first", cfg.minPrecio != null ? "price_from=" + cfg.minPrecio : "", cfg.maxPrecio != null ? "price_to=" + cfg.maxPrecio : "", cfg.extra || "", n > 1 ? "page=" + n : ""].filter(Boolean).join("&");
 }
 
 const lista = (t) => String(t || "").split(",").map((x) => x.trim()).filter(Boolean);
@@ -412,7 +430,7 @@ function paraPagina(e, o) {
   const v = cfg ? vista(e, cfg) : null;
   const dd = (id) => Object.assign({ likes: null, rep: null, n: null }, (o.detalleDe && o.detalleDe(id)) || {});
   return {
-    busquedas: e.busquedas.map((b) => ({ id: b.id, nombre: b.nombre, texto: b.texto, maxPrecio: b.maxPrecio == null ? "" : String(b.maxPrecio), minPrecio: b.minPrecio == null ? "" : String(b.minPrecio), estados: b.estados || [], marcas: (b.marcas || []).join(", "), tallas: (b.tallas || []).join(", "), enlace: b.extra ? "https://" + DOMINIO + "/catalog?" + b.extra : "", descartar: (b.descartar || []).join(", "), porMl: !!b.porMl })),
+    busquedas: e.busquedas.map((b) => ({ id: b.id, nombre: b.nombre, texto: b.texto, maxPrecio: b.maxPrecio == null ? "" : String(b.maxPrecio), minPrecio: b.minPrecio == null ? "" : String(b.minPrecio), estados: b.estados || [], marcas: (b.marcas || []).join(", "), tallas: (b.tallas || []).join(", "), enlace: b.extra ? "https://" + DOMINIO + "/catalog?" + b.extra : "", descartar: (b.descartar || []).join(", "), porMl: !!b.porMl, resumen: resumenFiltros(b.extra) })),
     actual: cfg ? cfg.id : null,
     version: VERSION,
     solo: !!o.solo,
@@ -512,6 +530,8 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 .botones{display:flex;gap:10px;margin-top:14px}
 .botones button{flex:1;padding:13px;border-radius:12px;background:var(--chip);font-weight:600}
 .botones .guardar{background:var(--acento);color:#fff}
+.vinted{display:block;width:100%;margin-top:14px;padding:13px;border-radius:12px;border:1px solid var(--acento);color:var(--acento);font-weight:600}
+.resumen{margin-top:6px;font-size:13px;font-weight:600}.resumen:empty{display:none}
 .botones .borrar{background:none;color:var(--caro);flex:none;padding:13px 8px}
 </style></head><body>
 <header>
@@ -544,8 +564,11 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
   <label>Marca (separadas por comas, vacío = todas)<input id="f-marcas" placeholder="Por ejemplo: Lacoste, Nike" autocapitalize="off" autocorrect="off"></label>
   <label>Talla (separadas por comas, vacío = todas)<input id="f-tallas" placeholder="Por ejemplo: M, L, 42" autocapitalize="off" autocorrect="off"></label>
   <label>Descartar si el título lleva (separado por comas)<input id="f-desc" placeholder="Por ejemplo: niño, roto" autocapitalize="off" autocorrect="off"></label>
-  <label>Enlace de Vinted con más filtros (categoría, color…)<input id="f-enlace" placeholder="Pega aquí la dirección de una búsqueda de Vinted" autocapitalize="off" autocorrect="off"></label>
-  <div class="ayuda">Truco: haz la búsqueda en Vinted con todos sus filtros, copia la dirección del navegador y pégala arriba. Lo que escribas en las casillas de esta hoja manda sobre el enlace.</div>
+  <button type="button" class="vinted" id="f-vinted" data-acc="elegir">Elegir filtros en Vinted</button>
+  <div class="ayuda">Se abre Vinted: filtra como siempre (categoría, talla, color, material, orden…), espera a ver los resultados y ciérralo con la ✕. Aquí se quedan puestos.</div>
+  <div class="resumen" id="f-resumen"></div>
+  <label>Enlace de la búsqueda en Vinted<input id="f-enlace" placeholder="Pega aquí la dirección de una búsqueda de Vinted" autocapitalize="off" autocorrect="off"></label>
+  <div class="ayuda">También puedes pegar aquí la dirección de una búsqueda. Lo que escribas en las casillas de esta hoja manda sobre el enlace.</div>
   <label class="casilla"><input type="checkbox" id="f-ml"> Es un perfume: comparar por mililitro</label>
   <div class="error" id="f-error"></div>
   <div class="botones"><button class="borrar" id="f-borrar" data-acc="borrar">Borrar</button><button data-acc="cancelar">Cancelar</button><button class="guardar" data-acc="guardar">Guardar</button></div>
@@ -692,7 +715,7 @@ function abrirForm(b) {
   editando = b; borrarListo = false;
   $("f-titulo").textContent = b ? "Editar búsqueda" : "Nueva búsqueda";
   $("f-texto").value = b ? b.texto : ""; $("f-nombre").value = b ? b.nombre : ""; $("f-max").value = b ? b.maxPrecio : "";
-  $("f-min").value = b ? b.minPrecio : ""; $("f-marcas").value = b ? b.marcas : ""; $("f-tallas").value = b ? b.tallas : ""; $("f-enlace").value = b ? b.enlace : "";
+  $("f-min").value = b ? b.minPrecio : ""; $("f-marcas").value = b ? b.marcas : ""; $("f-tallas").value = b ? b.tallas : ""; $("f-enlace").value = b ? b.enlace : ""; ponerResumen(b ? b.resumen : "");
   estSel = b ? b.estados.slice() : []; pintarEstados();
   $("f-ml").checked = b ? b.porMl : false; $("f-desc").value = b ? b.descartar : "";
   $("f-borrar").style.display = b ? "block" : "none"; $("f-borrar").textContent = "Borrar"; $("f-error").textContent = "";
@@ -705,8 +728,17 @@ function cerrarForm() {
   ["hoja", "hoja-art", "hoja-venta", "hoja-det"].forEach(function (i) { $(i).className = "hoja"; });
 }
 function errorForm(m) { recibido(); $("f-error").textContent = m; }
+function ponerResumen(r) { $("f-resumen").textContent = r ? "Filtros de Vinted puestos: " + r : ""; }
+// Lo que vuelve de elegir en Vinted se pone en la hoja; no se guarda hasta tocar Guardar.
+function ponerFiltros(c) {
+  $("f-texto").value = c.texto; $("f-min").value = c.minPrecio; $("f-max").value = c.maxPrecio; $("f-marcas").value = c.marcas; $("f-tallas").value = c.tallas; $("f-enlace").value = c.enlace;
+  estSel = c.estados.slice(); pintarEstados(); ponerResumen(c.resumen); $("f-error").textContent = "";
+}
+function campos() {
+  return { id: editando ? editando.id : null, texto: $("f-texto").value, nombre: $("f-nombre").value, maxPrecio: $("f-max").value, minPrecio: $("f-min").value, estados: estSel, marcas: $("f-marcas").value, tallas: $("f-tallas").value, enlace: $("f-enlace").value, descartar: $("f-desc").value, porMl: $("f-ml").checked ? "sí" : "no" };
+}
 function enviarForm() {
-  var c = { id: editando ? editando.id : null, texto: $("f-texto").value, nombre: $("f-nombre").value, maxPrecio: $("f-max").value, minPrecio: $("f-min").value, estados: estSel, marcas: $("f-marcas").value, tallas: $("f-tallas").value, enlace: $("f-enlace").value, descartar: $("f-desc").value, porMl: $("f-ml").checked ? "sí" : "no" };
+  var c = campos();
   esperarRespuesta("f-error", "Guardando…");
   ir("guardar/" + encodeURIComponent(JSON.stringify(c)));
 }
@@ -797,6 +829,7 @@ function acc(a, d) {
   else if (a === "editar") abrirForm(S.busquedas.filter(function (b) { return b.id === S.actual; })[0] || null);
   else if (a === "cancelar") cerrarForm();
   else if (a === "guardar") enviarForm();
+  else if (a === "elegir") { $("f-error").textContent = ""; ir("elegir/" + encodeURIComponent(JSON.stringify(campos()))); }
   else if (a === "estado") { var i = estSel.indexOf(d.v); if (i >= 0) estSel.splice(i, 1); else estSel.push(d.v); pintarEstados(); }
   else if (a === "actualizar-app") ir("actualizar-app/");
   else if (a === "ver") { S.vista = d.v; pintar(); ir("vista/" + d.v); }
@@ -826,7 +859,7 @@ pintar(S);
 </script></body></html>`;
 
 if (typeof module !== "undefined") {
-  module.exports = { motivo, leerDetalle, leerEnlace, urlBusqueda, ESTADOS, leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, sinRepetidas, estaViejo, hayVersionNueva, VERSION, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
+  module.exports = { resumenFiltros, motivo, leerDetalle, leerEnlace, urlBusqueda, ESTADOS, leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, sinRepetidas, estaViejo, hayVersionNueva, VERSION, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
 }
 
 // ---------- Lo que se ejecuta en el iPhone ----------
@@ -1144,9 +1177,39 @@ async function abrirApp(e) {
     else if (cfg) completar();
   }
 
+  // Abre Vinted encima para filtrar con sus propios filtros, y se queda con la dirección de la última búsqueda que se vio.
+  let eligiendo = false;
+  async function elegir(c) {
+    if (eligiendo) return;
+    eligiendo = true;
+    try {
+      const escrito = String(c.enlace || "").trim();
+      const inicio = escrito && leerEnlace(escrito).ok ? escrito : "https://" + DOMINIO + "/catalog?search_text=" + encodeURIComponent(String(c.texto || "").trim());
+      const v = new WebView();
+      try { await v.loadURL(inicio); } catch (err) { return mandar("errorForm(" + jsonSeguro("No se ha podido abrir Vinted: " + err.message) + ")"); }
+      let abierta = true;
+      let ultima = null;
+      const fin = v.present(true).then(() => { abierta = false; });
+      while (abierta) {
+        await Promise.race([dormir(800), fin]);
+        if (!abierta) break;
+        try {
+          const aqui = await Promise.race([v.evaluateJavaScript("location.href"), fin]);
+          if (aqui && /\/(catalog|brand)/.test(aqui)) ultima = String(aqui);
+        } catch (err) { /* cargando: a la siguiente */ }
+      }
+      const enl = ultima && ultima !== inicio ? leerEnlace(ultima) : { ok: false };
+      if (!enl.ok) return mandar("errorForm(" + jsonSeguro("No he visto filtros nuevos en Vinted. La hoja sigue como estaba.") + ")");
+      const tiene = (k) => enl.extra.includes(k);
+      const texto = (x) => (x == null ? "" : String(x));
+      await mandar("ponerFiltros(" + jsonSeguro({ texto: enl.texto, minPrecio: texto(enl.precioMin), maxPrecio: texto(enl.precioMax), estados: tiene("status_ids") ? [] : c.estados || [], marcas: tiene("brand_ids") ? "" : c.marcas || "", tallas: tiene("size_ids") ? "" : c.tallas || "", enlace: ultima, resumen: resumenFiltros(enl.extra) }) + ")");
+    } finally { eligiendo = false; }
+  }
+
   async function atender(que, resto) {
     if (que === "abrir") Safari.open("https://" + DOMINIO + "/items/" + resto);
     else if (que === "actualizar") await refrescarAhora();
+    else if (que === "elegir") await elegir(JSON.parse(resto));
     else if (que === "solo") { e.solo = resto === "1"; guardar(e); }
     else if (que === "cambiar") {
       if (!e.busquedas.some((b) => b.id === resto)) return;
