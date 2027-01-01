@@ -23,7 +23,13 @@ function scriptCompleto(texto, script) {
   return t.length === script.longitud && t.startsWith("// Vinted Finder");
 }
 
-if (typeof module !== "undefined") module.exports = { leerManifiesto, scriptCompleto, BASE };
+// Scriptable apunta arriba del archivo sus ajustes (el icono, «Compartir»…): al actualizar se conservan.
+function cabecera(texto) {
+  const m = String(texto || "").match(/^\/\/ Variables used by Scriptable\.\n(?:\/\/ (?:These|icon-color|share-sheet|always-run)[^\n]*\n)*/);
+  return m ? m[0] : "";
+}
+
+if (typeof module !== "undefined") module.exports = { leerManifiesto, scriptCompleto, cabecera, BASE };
 
 // ---- Lo que se ejecuta en el iPhone ----
 
@@ -68,9 +74,10 @@ async function actualizar() {
     const fm = sitio(n.archivo);
     const ruta = fm.joinPath(fm.documentsDirectory(), n.archivo);
     const viejo = fm.fileExists(ruta) ? fm.readString(ruta) : null;
-    if (viejo === n.texto) continue;
+    const nuevo = cabecera(viejo) + n.texto;
+    if (viejo === nuevo) continue;
     if (viejo && n.archivo === "Vinted-Gangas.js") fm.writeString(fm.joinPath(fm.documentsDirectory(), "Vinted-Gangas-anterior.js"), viejo);
-    fm.writeString(ruta, n.texto);
+    fm.writeString(ruta, nuevo);
     cambiados.push(n.archivo.replace(/\.js$/, ""));
   }
   if (!cambiados.length) return avisar("Ya está al día", "Tienes la última versión (la " + man.numero + ").");

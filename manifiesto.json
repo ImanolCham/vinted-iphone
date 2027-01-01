@@ -1,19 +1,16 @@
 {
   "numero": 11,
   "novedades": [
-    "Ahora también busca en Wallapop: sus anuncios salen mezclados con los de Vinted, cada uno con su etiqueta.",
-    "Botón «Solo con envío» para quitar los de Wallapop que son solo en mano.",
-    "En cada búsqueda puedes quitar Wallapop con «Buscar también en Wallapop» (en «⋯»).",
-    "Lo que compras recuerda si fue en Vinted o en Wallapop."
+    "Pestaña Favoritos: guarda anuncios con el ♡, pegando un enlace copiado de Vinted o compartiéndolos. Avisa si bajan de precio."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 92077
+      "longitud": 93170
     },
     {
       "archivo": "Vinted-Actualizar.js",
-      "longitud": 4140
+      "longitud": 4493
     }
   ]
 }
