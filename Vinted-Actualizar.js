@@ -70,15 +70,22 @@ async function actualizar() {
   // Ya está todo bajado y comprobado: ahora sí se escribe. Este mismo script, el último.
   nuevos.sort((a, b) => (a.archivo === "Vinted-Actualizar.js") - (b.archivo === "Vinted-Actualizar.js"));
   const cambiados = [];
-  for (const n of nuevos) {
-    const fm = sitio(n.archivo);
-    const ruta = fm.joinPath(fm.documentsDirectory(), n.archivo);
-    const viejo = fm.fileExists(ruta) ? fm.readString(ruta) : null;
-    const nuevo = cabecera(viejo) + n.texto;
-    if (viejo === nuevo) continue;
-    if (viejo && n.archivo === "Vinted-Gangas.js") fm.writeString(fm.joinPath(fm.documentsDirectory(), "Vinted-Gangas-anterior.js"), viejo);
-    fm.writeString(ruta, nuevo);
-    cambiados.push(n.archivo.replace(/\.js$/, ""));
+  try {
+    for (const n of nuevos) {
+      const fm = sitio(n.archivo);
+      const ruta = fm.joinPath(fm.documentsDirectory(), n.archivo);
+      const hay = fm.fileExists(ruta);
+      // Si falta sitio, el iPhone deja en iCloud lo que no se usa, y así no se puede leer: se pide antes
+      if (hay) await Promise.race([fm.downloadFileFromiCloud(ruta), new Promise((ok) => { Timer.schedule(15000, false, ok); })]);
+      const viejo = hay ? fm.readString(ruta) : null;
+      const nuevo = cabecera(viejo) + n.texto;
+      if (viejo === nuevo) continue;
+      if (viejo && n.archivo === "Vinted-Gangas.js") fm.writeString(fm.joinPath(fm.documentsDirectory(), "Vinted-Gangas-anterior.js"), viejo);
+      fm.writeString(ruta, nuevo);
+      cambiados.push(n.archivo.replace(/\.js$/, ""));
+    }
+  } catch (e) {
+    return avisar("No se ha podido actualizar", "No se ha podido guardar en el iPhone (" + e.message + "). Mira si queda sitio y vuelve a ejecutarlo.");
   }
   if (!cambiados.length) return avisar("Ya está al día", "Tienes la última versión (la " + man.numero + ").");
   const novedades = man.novedades.length ? "\n\nNovedades:\n· " + man.novedades.join("\n· ") : "";

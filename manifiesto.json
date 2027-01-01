@@ -1,18 +1,21 @@
 {
-  "numero": 17,
+  "numero": 18,
   "novedades": [
-    "Recomendaciones: si algo se ha vendido y hay otro igual más barato, te dice a cuánto se vendió, a cuánto está este y cuánto ganarías.",
-    "Compara lo mismo con lo mismo: un Intensely solo con otros Intensely, y de tamaño parecido.",
-    "Salen las de todas tus búsquedas juntas, la que más deja primero."
+    "Pantalla nueva: los anuncios salen mucho más arriba, y Gangas, Favoritos e Inventario están abajo.",
+    "Toca ⋯ en un anuncio: lo que pagas, lo que piden otros, a cuánto se ha vendido y lo que ganarías. Ahí están «Lo he comprado» y «No me interesa».",
+    "Cada anuncio se compara solo con los que son como él (misma versión y tamaño), así que las gangas son más de fiar.",
+    "Widget nuevo con las fotos de las mejores gangas de todas tus búsquedas, y avisos también cuando baja un favorito. Toca la campana para ponerlo.",
+    "Inventario: a cuánto se vendería ahora lo que tienes, y lo que llevas ganado este mes.",
+    "Copia de seguridad en tu iCloud, por si cambias de iPhone."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 131637
+      "longitud": 172492
     },
     {
       "archivo": "Vinted-Actualizar.js",
-      "longitud": 4493
+      "longitud": 4953
     }
   ]
 }
