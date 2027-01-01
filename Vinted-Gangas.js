@@ -19,7 +19,7 @@ const MOSTRAR = 40; // anuncios que se enseñan por búsqueda
 const PAGINAS = 2; // páginas de resultados que se leen (cada una trae unos 48 anuncios): más datos, mejor precio «normal»
 const MINUTOS_NUEVO = 60; // un anuncio es «Nuevo» si se vio por primera vez hace menos de esto
 const DOMINIO = "www.vinted.es";
-const VERSION = 4; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
+const VERSION = 5; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
 const MANIFIESTO = "https://raw.githubusercontent.com/ImanolCham/vinted-iphone/main/manifiesto.json";
 const HORAS_ENTRE_COMPROBACIONES = 6;
 const HORAS_DETALLE = 6; // likes y valoración del vendedor se vuelven a mirar pasado este tiempo
@@ -636,14 +636,24 @@ function abrirForm(b) {
 }
 function abrirHoja(id) { var e = editando; cerrarForm(); editando = e; $("velo").style.display = "block"; $(id).className = "hoja abierta"; }
 function cerrarForm() {
+  recibido();
   $("velo").style.display = "none"; editando = null;
   ["hoja", "hoja-art", "hoja-venta", "hoja-det"].forEach(function (i) { $(i).className = "hoja"; });
 }
-function errorForm(m) { $("f-error").textContent = m; }
+function errorForm(m) { recibido(); $("f-error").textContent = m; }
 function enviarForm() {
   var c = { id: editando ? editando.id : null, texto: $("f-texto").value, nombre: $("f-nombre").value, maxPrecio: $("f-max").value, minPrecio: $("f-min").value, estados: estSel, marcas: $("f-marcas").value, tallas: $("f-tallas").value, enlace: $("f-enlace").value, descartar: $("f-desc").value, porMl: $("f-ml").checked ? "sí" : "no" };
+  esperarRespuesta("f-error", "Guardando…");
   ir("guardar/" + encodeURIComponent(JSON.stringify(c)));
 }
+// Enseña «Guardando…» y, si la app no contesta en unos segundos, dice que no ha llegado (en vez de quedarse callada).
+var relojRespuesta = null;
+function esperarRespuesta(donde, texto) {
+  clearTimeout(relojRespuesta);
+  $(donde).textContent = texto;
+  relojRespuesta = setTimeout(function () { $(donde).textContent = "La app no ha contestado. Cierra Vinted-Gangas del todo, ábrela otra vez e inténtalo de nuevo."; }, 4000);
+}
+function recibido() { clearTimeout(relojRespuesta); }
 
 // ---- inventario ----
 var filtroInv = "stock", artEd = null, artDesde = null, ventaDe = null, detId = null, borrarArt = false;
@@ -678,8 +688,9 @@ function abrirArt(a, desde) {
   $("a-fecha").value = a ? a.compra.fecha : S.hoy; $("a-notas").value = a ? a.notas : ""; $("a-error").textContent = "";
   abrirHoja("hoja-art");
 }
-function errorArt(m) { $("a-error").textContent = m; $("v-error").textContent = m; }
+function errorArt(m) { recibido(); $("a-error").textContent = m; $("v-error").textContent = m; }
 function enviarArt() {
+  esperarRespuesta("a-error", "Guardando…");
   ir("art-guardar/" + encodeURIComponent(JSON.stringify({ id: artEd ? artEd.id : null, nombre: $("a-nombre").value, precio: $("a-precio").value, gastos: $("a-gastos").value, fecha: $("a-fecha").value, notas: $("a-notas").value, desde: artDesde ? artDesde.desde : null, foto: artDesde ? artDesde.foto : null })));
 }
 function abrirVenta(a) {
@@ -697,6 +708,7 @@ function previoVenta() {
   el.className = "previo " + (b >= 0 ? "bien" : "mal"); el.textContent = "Beneficio: " + signo(b) + " (" + porc(ventaDe.coste > 0 ? b / ventaDe.coste : null) + ")";
 }
 function enviarVenta() {
+  esperarRespuesta("v-error", "Guardando…");
   ir("art-vender/" + encodeURIComponent(JSON.stringify({ id: ventaDe.id, precio: $("v-precio").value, gastos: $("v-gastos").value, fecha: $("v-fecha").value })));
 }
 function abrirDetalle(id) {
@@ -994,6 +1006,7 @@ async function abrirApp(e) {
       if (estaViejo(e.datos[resto], Date.now(), MINUTOS_VIEJO)) await refrescarAhora();
       else { await bajarFotos(e); await empujar(); detalles(); }
     } else if (que === "guardar") {
+      await mandar("recibido()");
       let c;
       try { c = JSON.parse(resto); } catch (err) { return; }
       const anterior = c.id ? e.busquedas.find((b) => b.id === c.id) : null;
@@ -1014,6 +1027,7 @@ async function abrirApp(e) {
     } else if (que === "vista") {
       e.vista = resto === "inventario" ? "inventario" : "gangas"; guardar(e);
     } else if (que === "art-guardar" || que === "art-vender") {
+      await mandar("recibido()");
       let c;
       try { c = JSON.parse(resto); } catch (err) { return; }
       if (!carga.ok) return mandar("errorArt(" + jsonSeguro(invAviso) + ")");
@@ -1055,7 +1069,7 @@ async function abrirApp(e) {
   await w.loadHTML(htmlApp(estadoPagina())); // sale al momento con lo último guardado
   w.shouldAllowRequest = ({ url }) => { // después de cargar: antes cortaba la carga
     const m = String(url).match(/^vinted:\/\/([\w-]+)\/?([^?]*)/);
-    if (m) atender(m[1], decodeURIComponent(m[2])).catch((err) => { mensaje = "Algo ha fallado: " + err.message; empujar(); });
+    if (m) atender(m[1], decodeURIComponent(m[2])).catch((err) => { mensaje = "Algo ha fallado: " + err.message; mandar("recibido(); errorForm(" + jsonSeguro(mensaje) + ")"); empujar(); });
     return false; // ninguna web se abre desde aquí
   };
   const presentada = w.present();

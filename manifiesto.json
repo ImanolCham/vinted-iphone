@@ -1,14 +1,13 @@
 {
-  "numero": 4,
+  "numero": 5,
   "novedades": [
-    "Cada recuadro enseña los likes del anuncio y la valoración del vendedor (estrellas y número de reviews), y si es profesional.",
-    "Los datos van apareciendo poco a poco, primero en las mejores gangas, y se recuerdan unas horas.",
-    "Al cerrar la app se para todo lo que seguía en segundo plano."
+    "Al tocar «Guardar» sale «Guardando…» y, si la app no contesta, te lo dice en vez de quedarse callada.",
+    "Si algo falla al guardar, el motivo sale dentro del formulario."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 65529
+      "longitud": 66314
     },
     {
       "archivo": "Vinted-Actualizar.js",
