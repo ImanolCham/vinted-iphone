@@ -1,16 +1,14 @@
 {
-  "numero": 12,
+  "numero": 13,
   "novedades": [
-    "Ahora también busca en Wallapop: sus anuncios salen mezclados con los de Vinted, cada uno con su etiqueta.",
-    "Botón «Solo con envío» para quitar los de Wallapop que son solo en mano.",
-    "Los favoritos valen también para Wallapop: con el ♡ o pegando su enlace.",
-    "Campana 🔕: enciéndela y, con el widget puesto, te avisa de las gangas nuevas.",
-    "En «⋯» puedes quitar Wallapop de una búsqueda."
+    "Ahora sí se ven los anuncios de Wallapop: los de Vinted, que son muchos más, los tapaban.",
+    "Botones «Todo», «Vinted» y «Wallapop», con cuántos hay de cada uno.",
+    "Si un perfume no dice los ml, se avisa en su recuadro (por eso no lleva descuento)."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 107002
+      "longitud": 108896
     },
     {
       "archivo": "Vinted-Actualizar.js",

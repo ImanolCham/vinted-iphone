@@ -15,12 +15,12 @@ const BUSQUEDAS_INICIALES = [
 const DESCUENTO_GANGA = 0.3; // ganga = al menos un 30 % más barato que lo normal
 const MINIMO_PARA_COMPARAR = 4; // con menos anuncios no se calcula lo «normal»
 const MINUTOS_VIEJO = 2; // al abrir, si lo guardado es más viejo, se vuelve a leer
-const MOSTRAR = 40; // anuncios que se enseñan por búsqueda
+const MOSTRAR = 40; // anuncios que se enseñan de cada plataforma por búsqueda
 const PAGINAS = 2; // páginas de resultados que se leen (cada una trae unos 48 anuncios): más datos, mejor precio «normal»
 const PAGINAS_WALLAPOP = 4; // las suyas son pequeñas: unos 10 anuncios y 100 veces menos peso que una de Vinted
 const MINUTOS_NUEVO = 60; // un anuncio es «Nuevo» si se vio por primera vez hace menos de esto
 const DOMINIO = "www.vinted.es";
-const VERSION = 12; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
+const VERSION = 13; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
 const WALLAPOP = "https://api.wallapop.com/api/v3/search?"; // contesta sin galletas ni sesión
 const MANIFIESTO = "https://raw.githubusercontent.com/ImanolCham/vinted-iphone/main/manifiesto.json";
 const HORAS_ENTRE_COMPROBACIONES = 6;
@@ -130,6 +130,11 @@ const plataformaDe = (a) => a.plataforma || "vinted"; // lo guardado antes de la
 const quiereWallapop = (cfg) => !cfg.plataformas || cfg.plataformas.includes("wallapop");
 // Dónde se lee una búsqueda. Sin palabras (solo un enlace con filtros de Vinted) a Wallapop no hay qué preguntarle.
 const plataformasDe = (cfg) => (quiereWallapop(cfg) && textoBuscado(cfg) ? ["vinted", "wallapop"] : ["vinted"]);
+// Los mejores de cada plataforma: con un tope para todos juntos, los de Vinted (que son muchos más) no dejaban ver ninguno de Wallapop.
+function seEnsenan(l) {
+  const van = {};
+  return l.filter((a) => { const p = plataformaDe(a); van[p] = (van[p] || 0) + 1; return van[p] <= MOSTRAR; });
+}
 const urlAnuncio = (a) => a.url || "https://" + DOMINIO + "/items/" + a.id;
 
 function mililitros(titulo) {
@@ -182,7 +187,7 @@ function valorar(anuncios, cfg) {
     const descuento = normal && a.valor != null ? 1 - a.valor / normal : null;
     return Object.assign(a, { descuento, ganga: !a.reservado && descuento != null && descuento >= DESCUENTO_GANGA });
   });
-  lista.sort((a, b) => !!a.reservado - !!b.reservado || (b.descuento == null ? -9 : b.descuento) - (a.descuento == null ? -9 : a.descuento));
+  lista.sort((a, b) => !!a.reservado - !!b.reservado || (b.descuento == null ? -9 : b.descuento) - (a.descuento == null ? -9 : a.descuento) || (a.descuento == null ? a.precio - b.precio : 0)); // los que no se pueden comparar, por precio
   const cuenta = {};
   let ejemplo = null; // un anuncio quitado por la marca, para ver qué dice Vinted de él
   for (const a of anuncios) {
@@ -537,8 +542,8 @@ function paraPagina(e, o) {
     hoy: o.hoy,
     nueva: o.nueva || null,
     inv: { error: o.invError || "", resumen: resumenInventario(o.inv || []), articulos: (o.inv || []).map((a) => articuloParaPagina(a, o.hoy, o.fotoInv ? o.fotoInv(a.id) : null)).sort((a, b) => (b.venta ? b.venta.fecha : b.compra.fecha).localeCompare(a.venta ? a.venta.fecha : a.compra.fecha)) },
-    resumen: v ? { nuevos: v.lista.filter((a) => esNuevo(a, o.ahora)).length, total: v.total, leidos: v.leidos, sinEnvio: v.sinEnvio, descartes: v.descartes, ejemplo: v.ejemplo, buscado: cfg.texto, normal: v.normal == null ? null : (cfg.porMl ? v.normal * 100 : v.normal), porMl: !!cfg.porMl, hace: haceTexto(o.ahora - v.hora), gangas: v.lista.filter((a) => a.ganga).length } : null,
-    lista: v ? v.lista.slice(0, MOSTRAR).map((a) => ({ id: a.id, plataforma: plataformaDe(a), url: a.url || null, envio: a.envio == null ? null : a.envio, ciudad: a.ciudad || "", reservado: !!a.reservado, titulo: a.titulo, precio: a.precio, total: a.total, marca: a.marca, estado: a.estado, talla: a.talla, ml: a.ml, descuento: a.descuento, ganga: a.ganga, nuevo: esNuevo(a, o.ahora), foto: a.foto, img: o.fotoDe ? o.fotoDe(a.id) : null, likes: dd(a.id).likes, rep: dd(a.id).rep, n: dd(a.id).n, pro: !!dd(a.id).pro })) : [],
+    resumen: v ? { nuevos: v.lista.filter((a) => esNuevo(a, o.ahora)).length, total: v.total, leidos: v.leidos, sinEnvio: v.sinEnvio, sitios: v.sitios, descartes: v.descartes, ejemplo: v.ejemplo, buscado: cfg.texto, normal: v.normal == null ? null : (cfg.porMl ? v.normal * 100 : v.normal), porMl: !!cfg.porMl, hace: haceTexto(o.ahora - v.hora), gangas: v.lista.filter((a) => a.ganga).length } : null,
+    lista: v ? seEnsenan(v.lista).map((a) => ({ id: a.id, plataforma: plataformaDe(a), url: a.url || null, envio: a.envio == null ? null : a.envio, ciudad: a.ciudad || "", reservado: !!a.reservado, titulo: a.titulo, precio: a.precio, total: a.total, marca: a.marca, estado: a.estado, talla: a.talla, ml: a.ml, descuento: a.descuento, ganga: a.ganga, nuevo: esNuevo(a, o.ahora), foto: a.foto, img: o.fotoDe ? o.fotoDe(a.id) : null, likes: dd(a.id).likes, rep: dd(a.id).rep, n: dd(a.id).n, pro: !!dd(a.id).pro })) : [],
   };
 }
 
@@ -558,7 +563,7 @@ const PAGINA = String.raw`<!doctype html>
 @media(prefers-color-scheme:dark){:root{--fondo:#0E1110;--hoja:#191E1C;--tinta:#E6EAE8;--tenue:#99A39E;--linea:#2B3330;--chip:#252D2A}}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;background:var(--fondo);color:var(--tinta);font:15px/1.3 -apple-system,system-ui,sans-serif;padding-bottom:env(safe-area-inset-bottom)}
-header{position:sticky;top:0;z-index:5;background:var(--fondo);padding:58px 12px 6px;border-bottom:1px solid var(--linea)}
+header{position:sticky;top:0;z-index:5;background:var(--fondo);padding:68px 12px 6px;border-bottom:1px solid var(--linea)}
 .tabs{display:flex;gap:6px;margin-top:10px;background:var(--chip);border-radius:12px;padding:3px}
 .tab{flex:1;padding:8px;border-radius:10px;font-weight:600;color:var(--tenue)}
 .tab.on{background:var(--hoja);color:var(--tinta)}
@@ -574,6 +579,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 .estado{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px 4px;color:var(--tenue);font-size:13px}
 .estado .txt{flex:1 1 100%}
 .pildora{padding:6px 10px;border-radius:14px;background:var(--chip);color:var(--tinta);font-size:13px}
+.pildora.elegida{background:var(--acento);color:#fff;font-weight:600}
 .pildora.on{background:var(--ganga);color:#fff}
 .aviso{margin:6px 12px;padding:10px 12px;border-radius:10px;background:rgba(208,138,30,.18);font-size:13px}
 .nueva{display:block;width:calc(100% - 24px);margin:6px 12px;padding:10px 12px;border-radius:10px;background:var(--acento);color:#fff;font-weight:600;text-align:left}
@@ -603,6 +609,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 .tile small{display:block;color:var(--tenue);font-size:12px}
 .tile b{font-size:18px}
 .bien{color:var(--ganga)}.mal{color:var(--caro)}
+.sitios{padding:6px 12px 2px!important}.sitios:empty{display:none}
 .barra{display:flex;gap:8px;padding:0 12px 8px;flex-wrap:wrap}
 .art{display:flex;gap:10px;align-items:center;margin:0 12px 10px;padding:8px;background:var(--hoja);border:1px solid var(--linea);border-radius:12px}
 .art .mini{flex:none;width:56px;height:74px;border-radius:8px;background:var(--chip);overflow:hidden}
@@ -645,6 +652,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 <button class="nueva" id="nueva" data-acc="actualizar-app" style="display:none"></button>
 <div id="v-gangas">
   <div class="estado" id="estado"></div>
+  <div class="barra sitios" id="sitios"></div>
   <main class="rejilla" id="rejilla"></main>
 </div>
 <div id="v-favoritos" style="display:none">
@@ -745,7 +753,7 @@ function pintar(nuevo) {
   $("chips").style.display = gangas ? "flex" : "none"; $("b-act").style.display = gangas ? "block" : "none";
   $("t-gangas").className = "tab" + (gangas ? " on" : ""); $("t-favoritos").className = "tab" + (fav ? " on" : ""); $("t-inventario").className = "tab" + (inv ? " on" : "");
   $("titulo").textContent = inv ? "Inventario" : fav ? "Favoritos" : "Gangas";
-  if (inv) { invVista(); estado(); } else if (fav) { favVista(); estado(); } else { chips(); estado(); rejilla(); }
+  if (inv) { invVista(); estado(); } else if (fav) { favVista(); estado(); } else { chips(); estado(); sitios(); rejilla(); }
 }
 function chips() {
   var h = S.busquedas.map(function (b) { return '<button class="chip' + (b.id === S.actual ? " on" : "") + '" data-acc="cambiar" data-id="' + esc(b.id) + '">' + esc(b.nombre) + "</button>"; }).join("");
@@ -768,6 +776,15 @@ function estado() {
   var nv = $("nueva");
   nv.style.display = S.nueva ? "block" : "none";
   nv.textContent = S.nueva ? "Hay versión nueva (" + S.nueva.numero + ")" + (S.nueva.novedades.length ? ": " + S.nueva.novedades[0] : "") + " · Toca para actualizar" : "";
+}
+// De qué plataforma se ven los anuncios: "" son todas. Con cuántos hay de cada una, para que se note si una no trae nada.
+var sitio = "";
+function sitios() {
+  var r = S.resumen, si = S.conWallapop && r && r.sitios.wallapop;
+  if (!si) sitio = "";
+  poner($("sitios"), !si ? "" : [["", "Todo", r.total], ["vinted", "Vinted", r.sitios.vinted.total], ["wallapop", "Wallapop", r.sitios.wallapop.total]].map(function (x) {
+    return '<button class="pildora' + (sitio === x[0] ? " elegida" : "") + '" data-acc="sitio" data-v="' + x[0] + '">' + x[1] + " " + x[2] + "</button>";
+  }).join(""));
 }
 function chapa(a) {
   if (a.descuento == null) return "";
@@ -799,6 +816,7 @@ function carta(a) {
   var pagas = [];
   if (a.total != null && a.total !== a.precio) pagas.push("pagas " + euros(a.total));
   if (a.ml) pagas.push(a.ml + " ml");
+  else if (S.resumen && S.resumen.porMl) pagas.push("no dice los ml");
   if (a.reservado) pagas.unshift("Reservado");
   if (a.envio != null) pagas.push(a.envio ? "Envío" : "Solo en mano");
   var meta = [a.ciudad, a.marca, a.estado, a.talla ? "talla " + a.talla : ""].filter(Boolean).join(" · ");
@@ -808,17 +826,18 @@ function carta(a) {
 // escriben dentro. Si se rehicieran todos cada vez que llega un dato, las fotos parpadearían.
 var CARTAS = {};
 function porQueNada(r) {
-  var quien = S.conWallapop ? "Vinted y Wallapop" : "Vinted";
-  if (!r.leidos) return quien + (S.conWallapop ? " no han" : " no ha") + " dado anuncios para esta búsqueda.";
-  return quien + (S.conWallapop ? " han" : " ha") + " dado " + r.leidos + " anuncios y ninguno pasa tus filtros: " + r.descartes.map(function (d) { return d[1] + " por " + d[0]; }).join(", ") + ".<br>Buscando «" + esc(r.buscado) + "»." +
+  var dos = S.conWallapop && !sitio, quien = dos ? "Vinted y Wallapop" : sitio === "wallapop" ? "Wallapop" : "Vinted";
+  if (sitio) r = Object.assign({}, r, r.sitios[sitio], { ejemplo: null });
+  if (!r.leidos) return quien + (dos ? " no han" : " no ha") + " dado anuncios para esta búsqueda.";
+  return quien + (dos ? " han" : " ha") + " dado " + r.leidos + " anuncios y ninguno pasa tus filtros: " + r.descartes.map(function (d) { return d[1] + " por " + d[0]; }).join(", ") + ".<br>Buscando «" + esc(r.buscado) + "»." +
     (r.ejemplo ? "<br>Uno quitado por la marca: «" + esc(r.ejemplo.titulo) + "», marca «" + esc(r.ejemplo.marca || "sin marca") + "»." : "") + "<br>Quita filtros en «⋯».";
 }
 function rejilla() {
-  var r = $("rejilla"), antes = CARTAS, quedan = {}, l = S.actual ? S.lista.filter(function (a) { return (!S.solo || a.ganga) && (!S.soloEnvio || a.envio !== false); }) : [];
+  var r = $("rejilla"), antes = CARTAS, quedan = {}, l = S.actual ? S.lista.filter(function (a) { return (!S.solo || a.ganga) && (!S.soloEnvio || a.envio !== false) && (!sitio || a.plataforma === sitio); }) : [];
   CARTAS = {};
   if (!l.length) {
     var t = !S.actual ? "No hay búsquedas.<br>Toca «＋ Nueva» para añadir una." : !S.resumen ? (S.ocupado ? "Leyendo" + (S.conWallapop ? " en Vinted y Wallapop" : " en Vinted") + "…<br>Tarda unos segundos." : "") :
-      S.soloEnvio && !S.solo && (S.resumen.sinEnvio || S.lista.length) ? "Ninguno se puede enviar.<br>Quita «Solo con envío» para ver todo." :
+      S.soloEnvio && !S.solo && S.resumen.sinEnvio && sitio !== "vinted" ? "Ninguno se puede enviar.<br>Quita «Solo con envío» para ver todo." :
       S.solo && S.resumen.total ? "Ninguna ganga ahora mismo.<br>Quita «Solo gangas» para ver todo." : porQueNada(S.resumen);
     r.innerHTML = t ? '<div class="vacio" style="grid-column:1/-1">' + t + "</div>" : "";
     return;
@@ -952,6 +971,7 @@ function acc(a, d) {
   if (a === "cambiar") ir("cambiar/" + encodeURIComponent(d.id));
   else if (a === "actualizar") { if (!S.ocupado) { S.ocupado = true; estado(); ir("actualizar/"); } }
   else if (a === "solo") { S.solo = !S.solo; pintar(); ir("solo/" + (S.solo ? 1 : 0)); }
+  else if (a === "sitio") { sitio = d.v; pintar(); }
   else if (a === "avisos") { S.avisos = !S.avisos; pintar(); ir("avisos/" + (S.avisos ? 1 : 0)); }
   else if (a === "envio") { S.soloEnvio = !S.soloEnvio; pintar(); ir("envio/" + (S.soloEnvio ? 1 : 0)); }
   else if (a === "abrir") ir("abrir/" + encodeURIComponent(d.id));
@@ -1145,7 +1165,14 @@ function vista(e, cfg) {
   if (!d) return null;
   const v = valorar(d.anuncios.filter((a) => plataformaDe(a) !== "wallapop" || quiereWallapop(cfg)), cfg);
   const conEnvio = e.soloEnvio ? v.lista.filter((a) => a.envio !== false) : v.lista;
-  return Object.assign({ hora: d.hora }, v, { lista: conEnvio, total: conEnvio.length, sinEnvio: v.lista.length - conEnvio.length });
+  const sitios = {};
+  for (const p of plataformasDe(cfg)) {
+    const suyos = d.anuncios.filter((a) => plataformaDe(a) === p);
+    const cuenta = {};
+    for (const a of suyos) { const m = motivo(a, cfg); if (m) cuenta[m] = (cuenta[m] || 0) + 1; }
+    sitios[p] = { leidos: suyos.length, total: conEnvio.filter((a) => plataformaDe(a) === p).length, descartes: Object.entries(cuenta).sort((a, b) => b[1] - a[1]) };
+  }
+  return Object.assign({ hora: d.hora, sitios }, v, { lista: conEnvio, total: conEnvio.length, sinEnvio: v.lista.length - conEnvio.length });
 }
 
 // ---- fotos en el iPhone, para que salgan al instante ----
@@ -1160,7 +1187,7 @@ function fotoGuardada(id) {
 }
 
 // Los anuncios que se enseñan en alguna de las búsquedas: de esos se guardan la foto y lo del vendedor.
-const queSalen = (e) => e.busquedas.flatMap((b) => { const v = vista(e, b); return v ? v.lista.slice(0, MOSTRAR) : []; });
+const queSalen = (e) => e.busquedas.flatMap((b) => { const v = vista(e, b); return v ? seEnsenan(v.lista) : []; });
 
 async function bajarFoto(url, ruta) {
   try {
@@ -1188,7 +1215,7 @@ async function bajarDetalles(e, alCambiar, sigue) {
   const ahora = Date.now();
   const salen = new Set(queSalen(e).map((a) => a.id));
   for (const id of Object.keys(e.detalles)) if (!salen.has(id)) delete e.detalles[id]; // fuera los de anuncios que ya no salen
-  const pendientes = v.lista.slice(0, MOSTRAR).filter((a) => plataformaDe(a) === "vinted").map((a) => a.id).filter((id) => !e.detalles[id] || ahora - e.detalles[id].hora > HORAS_DETALLE * 3600000).slice(0, DETALLES_POR_VEZ);
+  const pendientes = seEnsenan(v.lista).filter((a) => plataformaDe(a) === "vinted").map((a) => a.id).filter((id) => !e.detalles[id] || ahora - e.detalles[id].hora > HORAS_DETALLE * 3600000).slice(0, DETALLES_POR_VEZ);
   if (!pendientes.length) return;
   let galletas = "";
   try { galletas = (await bajarPagina("https://" + DOMINIO + "/")).cookies.map((c) => c.name + "=" + c.value).join("; "); } catch (err) { /* se intenta igualmente */ }
