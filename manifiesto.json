@@ -1,13 +1,12 @@
 {
-  "numero": 5,
+  "numero": 6,
   "novedades": [
-    "Al tocar «Guardar» sale «Guardando…» y, si la app no contesta, te lo dice en vez de quedarse callada.",
-    "Si algo falla al guardar, el motivo sale dentro del formulario."
+    "Arreglado: los botones (Guardar, Vender…) no llegaban a la app en el iPhone. Ahora se avisa como lo hace el panel de Gastos, con reintento si hace falta."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 66314
+      "longitud": 67201
     },
     {
       "archivo": "Vinted-Actualizar.js",

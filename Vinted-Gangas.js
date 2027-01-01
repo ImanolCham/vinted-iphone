@@ -19,7 +19,7 @@ const MOSTRAR = 40; // anuncios que se enseñan por búsqueda
 const PAGINAS = 2; // páginas de resultados que se leen (cada una trae unos 48 anuncios): más datos, mejor precio «normal»
 const MINUTOS_NUEVO = 60; // un anuncio es «Nuevo» si se vio por primera vez hace menos de esto
 const DOMINIO = "www.vinted.es";
-const VERSION = 5; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
+const VERSION = 6; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
 const MANIFIESTO = "https://raw.githubusercontent.com/ImanolCham/vinted-iphone/main/manifiesto.json";
 const HORAS_ENTRE_COMPROBACIONES = 6;
 const HORAS_DETALLE = 6; // likes y valoración del vendedor se vuelven a mirar pasado este tiempo
@@ -560,7 +560,18 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 var PERFUME = __PERFUME__;
 var S = __INICIAL__;
 var cuenta = 0, editando = null, borrarListo = false;
-function ir(r) { cuenta++; location.href = "vinted://" + r + "?n=" + cuenta; }
+// Se avisa a la app con un enlace que se «pulsa» (así lo hace el panel de Gastos, que en el iPhone funciona).
+// Si en menos de un segundo no llega el acuse, se reintenta cambiando la dirección de la página; la app ignora el aviso repetido (mismo número).
+var puente = null, esperando = {};
+function ir(r) {
+  cuenta++;
+  var n = cuenta, url = "vinted://" + r + "?n=" + n;
+  esperando[n] = setTimeout(function () { delete esperando[n]; location.href = url; }, 900);
+  if (!puente) { puente = document.createElement("a"); puente.style.display = "none"; document.body.appendChild(puente); }
+  puente.href = url;
+  puente.click();
+}
+function ack(n) { clearTimeout(esperando[n]); delete esperando[n]; }
 function esc(t) { return String(t == null ? "" : t).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
 function euros(n) { return n == null ? "?" : n.toFixed(2).replace(".", ",") + " €"; }
 function pintar(nuevo) {
@@ -1067,8 +1078,14 @@ async function abrirApp(e) {
   }
 
   await w.loadHTML(htmlApp(estadoPagina())); // sale al momento con lo último guardado
+  const recibidos = new Set();
   w.shouldAllowRequest = ({ url }) => { // después de cargar: antes cortaba la carga
-    const m = String(url).match(/^vinted:\/\/([\w-]+)\/?([^?]*)/);
+    const m = String(url).match(/^vinted:\/\/([\w-]+)\/?([^?]*)(?:\?n=(\d+))?/);
+    if (m && m[3]) { // acuse de recibo a la página; un mismo aviso que llega dos veces se atiende una sola
+      if (recibidos.has(m[3])) return false;
+      recibidos.add(m[3]);
+      mandar("ack(" + m[3] + ")");
+    }
     if (m) atender(m[1], decodeURIComponent(m[2])).catch((err) => { mensaje = "Algo ha fallado: " + err.message; mandar("recibido(); errorForm(" + jsonSeguro(mensaje) + ")"); empujar(); });
     return false; // ninguna web se abre desde aquí
   };
