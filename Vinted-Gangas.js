@@ -20,7 +20,7 @@ const PAGINAS = 2; // páginas de resultados que se leen (cada una trae unos 48 
 const PAGINAS_WALLAPOP = 4; // las suyas son pequeñas: unos 10 anuncios y 100 veces menos peso que una de Vinted
 const MINUTOS_NUEVO = 60; // un anuncio es «Nuevo» si se vio por primera vez hace menos de esto
 const DOMINIO = "www.vinted.es";
-const VERSION = 16; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
+const VERSION = 17; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
 const WALLAPOP = "https://api.wallapop.com/api/v3/search?"; // contesta sin galletas ni sesión
 const REVISIONES_POR_VEZ = 6; // anuncios que han dejado de salir y se miran cada vez, por si se han vendido
 const DIAS_VIGILANDO = 30;
@@ -558,6 +558,54 @@ function resumenVentas(x, cfg, ahora) {
   };
 }
 
+// ---------- Recomendaciones: lo que hay ahora, por menos de lo que se ha vendido ----------
+// Palabras que hacen que sea otro producto aunque salga en la misma búsqueda: un Intensely no vale lo que un Absolutely.
+const VERSIONES = [["intensely", "intense"], ["absolutely", "absolu"], ["elixir"], ["parfum", "parfums"], ["toilette", "edt"], ["edp"], ["leather"], ["oud"], ["sandalwood"], ["freeze"], ["amber"], ["tobacco"], ["only"], ["sport"], ["extreme"], ["mujer", "her", "she"], ["nino", "nina", "ninos", "kids", "junior", "infantil"], ["lote", "pack", "set", "estuche"], ["tester", "probador"], ["vacio", "vacia"]];
+// Cuáles lleva. «Eau de parfum» y «eau de toilette» son la concentración, que muchos no ponen: no cuentan.
+function versionDe(titulo) {
+  const t = sinAcentos(titulo).replace(/eau de (parfum|toilette)|\bed[pt]\b/g, " ").split(/[^a-z0-9]+/);
+  return VERSIONES.filter((g) => g.some((x) => t.includes(x))).map((g) => g[0]).join("+");
+}
+const DIAS_DE_VENTAS = 90; // lo vendido hace más ya no dice a cuánto se vende
+const GANANCIA_MINIMA = 5;
+const mlDe = (a) => mililitros(a.titulo) || a.mlDicho || null;
+const esNuevoDeTienda = (a) => /^nuevo/.test(sinAcentos(a.estado)) || /precintad|sin abrir|sin estrenar/.test(sinAcentos(a.titulo));
+
+// A cuánto se ha vendido lo mismo que «a» (misma versión, tamaño parecido): { precio, n } o null.
+function vendidoComo(a, cfg, ventas, ahora) {
+  const ml = cfg.porMl ? mlDe(a) : 1;
+  if (!ml) return null;
+  const version = versionDe(a.titulo);
+  const valores = [];
+  for (const { a: v, busqueda, hora } of ventas) {
+    if (busqueda !== cfg.id || v.id === a.id || ahora - hora > DIAS_DE_VENTAS * 86400000 || !esLoBuscado(v, cfg) || versionDe(v.titulo) !== version) continue;
+    if (esNuevoDeTienda(v) && !esNuevoDeTienda(a)) continue; // uno sin estrenar se vende más caro
+    const suyos = cfg.porMl ? mlDe(v) : 1;
+    if (!suyos || suyos / ml > 1.6 || ml / suyos > 1.6) continue; // los botes pequeños salen más caros por mililitro
+    valores.push((v.precio / suyos) * ml);
+  }
+  return valores.length ? { precio: redondear(mediana(valores)), n: valores.length } : null;
+}
+
+// De todas las búsquedas, lo que deja más dinero primero. «comprados»: ids de lo que ya está en el inventario.
+function recomendar(e, ventas, ahora, comprados) {
+  const van = new Map();
+  for (const cfg of e.busquedas) {
+    if (!ventas.some((v) => v.busqueda === cfg.id)) continue;
+    const v = vista(e, cfg);
+    for (const a of v ? v.lista : []) {
+      if (a.reservado || comprados.has(a.id)) continue;
+      const como = vendidoComo(a, cfg, ventas, ahora);
+      if (!como) continue;
+      const pagas = a.total != null ? a.total : a.precio;
+      const gana = redondear(como.precio - pagas);
+      if (gana < GANANCIA_MINIMA || gana < pagas * 0.15 || (van.has(a.id) && van.get(a.id).gana >= gana)) continue;
+      van.set(a.id, { id: a.id, titulo: a.titulo, foto: a.foto || null, plataforma: plataformaDe(a), envio: a.envio == null ? null : a.envio, busqueda: cfg.nombre, pagas, vendido: como.precio, n: como.n, gana });
+    }
+  }
+  return [...van.values()].sort((a, b) => b.gana - a.gana).slice(0, 30);
+}
+
 // ---------- Favoritos ----------
 // El número del anuncio en un enlace de Vinted (o en el texto que se comparte desde su app).
 function idDeEnlace(t) {
@@ -603,9 +651,13 @@ function paraPagina(e, o) {
   const cfg = actual(e);
   const v = cfg ? vista(e, cfg) : null;
   const ventas = cfg && o.ventas ? resumenVentas(o.ventas, cfg, o.ahora) : null;
-  // Con bastantes ventas, lo que se ganaría sale de lo que se ha vendido de verdad, no de lo que se pide.
-  const conVentas = !!ventas && ventas.cuantos >= MINIMO_PARA_COMPARAR;
-  const gana = (a) => (!a.ganga ? null : conVentas && a.valor != null ? redondear(ventas.medio * (a.ml || 1) - (a.total != null ? a.total : a.precio)) : a.gana);
+  // Con bastantes ventas de lo mismo, lo que se ganaría sale de ellas y no de lo que se pide.
+  const gana = (a) => {
+    if (!a.ganga) return { gana: null, deVentas: false };
+    const como = o.ventas ? vendidoComo(a, cfg, o.ventas.ventas, o.ahora) : null;
+    if (!como || como.n < MINIMO_PARA_COMPARAR) return { gana: a.gana, deVentas: false };
+    return { gana: redondear(como.precio - (a.total != null ? a.total : a.precio)), deVentas: true };
+  };
   const dd = (id) => Object.assign({ likes: null, rep: null, n: null }, (o.detalleDe && o.detalleDe(id)) || {});
   return {
     busquedas: e.busquedas.map((b) => ({ id: b.id, nombre: b.nombre, texto: b.texto, maxPrecio: b.maxPrecio == null ? "" : String(b.maxPrecio), minPrecio: b.minPrecio == null ? "" : String(b.minPrecio), estados: b.estados || [], marcas: (b.marcas || []).join(", "), tallas: (b.tallas || []).join(", "), enlace: b.extra ? "https://" + DOMINIO + "/catalog?" + b.extra : "", descartar: (b.descartar || []).join(", "), porMl: !!b.porMl, wallapop: quiereWallapop(b), resumen: resumenFiltros(b.extra) })),
@@ -624,10 +676,11 @@ function paraPagina(e, o) {
     hoy: o.hoy,
     nueva: o.nueva || null,
     act: o.act || null,
-    ventas: ventas && Object.assign({}, ventas, { medio: ventas.medio == null ? null : ventas.medio * (cfg.porMl ? 100 : 1), conVentas }),
+    ventas: ventas && Object.assign({}, ventas, { medio: ventas.medio == null ? null : ventas.medio * (cfg.porMl ? 100 : 1) }),
+    recos: o.ventas ? recomendar(e, o.ventas.ventas, o.ahora, new Set((o.inv || []).map((a) => a.desde).filter(Boolean))) : [],
     inv: { error: o.invError || "", resumen: resumenInventario(o.inv || []), articulos: (o.inv || []).map((a) => articuloParaPagina(a, o.hoy, o.fotoInv ? o.fotoInv(a.id) : null)).sort((a, b) => (b.venta ? b.venta.fecha : b.compra.fecha).localeCompare(a.venta ? a.venta.fecha : a.compra.fecha)) },
     resumen: v ? { nuevos: v.lista.filter((a) => esNuevo(a, o.ahora)).length, total: v.total, leidos: v.leidos, sinEnvio: v.sinEnvio, sitios: v.sitios, descartes: v.descartes, ejemplo: v.ejemplo, buscado: cfg.texto, normal: v.normal == null ? null : (cfg.porMl ? v.normal * 100 : v.normal), porMl: !!cfg.porMl, hace: haceTexto(o.ahora - v.hora), gangas: v.lista.filter((a) => a.ganga).length } : null,
-    lista: v ? seEnsenan(ordenar(v.lista, e.orden)).map((a) => ({ id: a.id, plataforma: plataformaDe(a), url: a.url || null, envio: a.envio == null ? null : a.envio, ciudad: a.ciudad || "", reservado: !!a.reservado, gana: gana(a), costaba: a.costaba || null, publicado: a.publicado ? haceTexto(Math.max(0, o.ahora - a.publicado)) : "", titulo: a.titulo, precio: a.precio, total: a.total, marca: a.marca, estado: a.estado, talla: a.talla, ml: a.ml, descuento: a.descuento, ganga: a.ganga, nuevo: esNuevo(a, o.ahora), foto: a.foto, img: o.fotoDe ? o.fotoDe(a.id) : null, likes: dd(a.id).likes, rep: dd(a.id).rep, n: dd(a.id).n, pro: !!dd(a.id).pro })) : [],
+    lista: v ? seEnsenan(ordenar(v.lista, e.orden)).map((a) => ({ id: a.id, plataforma: plataformaDe(a), url: a.url || null, envio: a.envio == null ? null : a.envio, ciudad: a.ciudad || "", reservado: !!a.reservado, ...gana(a), costaba: a.costaba || null, publicado: a.publicado ? haceTexto(Math.max(0, o.ahora - a.publicado)) : "", titulo: a.titulo, precio: a.precio, total: a.total, marca: a.marca, estado: a.estado, talla: a.talla, ml: a.ml, descuento: a.descuento, ganga: a.ganga, nuevo: esNuevo(a, o.ahora), foto: a.foto, img: o.fotoDe ? o.fotoDe(a.id) : null, likes: dd(a.id).likes, rep: dd(a.id).rep, n: dd(a.id).n, pro: !!dd(a.id).pro })) : [],
   };
 }
 
@@ -696,6 +749,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 .tile b{font-size:18px}
 .bien{color:var(--ganga)}.mal{color:var(--caro)}
 .ventas{display:block;width:calc(100% - 24px);margin:6px 12px 2px;padding:10px 12px;border-radius:12px;background:var(--hoja);border:1px solid var(--linea);font-size:13px;text-align:left}.ventas:empty{display:none}
+.recos{border-color:var(--ganga)}.ven .va{color:var(--ganga);font-weight:600;white-space:nowrap}
 .ven{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--linea);font-size:14px}.ven img{width:42px;height:56px;object-fit:cover;border-radius:8px;background:var(--chip);flex:none}.ven .cuerpo{flex:1;min-width:0}.ven small{display:block;color:var(--tenue);font-size:12px}
 .nota{padding:4px 12px 0;font-size:12px;color:var(--tenue)}.nota:empty{display:none}
 .sitios{padding:6px 12px 2px!important}.sitios:empty{display:none}
@@ -742,6 +796,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
 <div id="v-gangas">
   <div class="estado" id="estado"></div>
   <div class="barra sitios" id="sitios"></div>
+  <button class="ventas recos" id="recos" data-acc="recos"></button>
   <button class="ventas" id="ventas" data-acc="ventas"></button>
   <div class="nota" id="nota"></div>
   <main class="rejilla" id="rejilla"></main>
@@ -801,7 +856,7 @@ button{font:inherit;color:inherit;border:0;background:none;padding:0}
   <div class="botones"><button data-acc="cancelar">Cancelar</button><button class="guardar" data-acc="venta-guardar">Guardar</button></div>
 </section>
 <section class="hoja" id="hoja-ven">
-  <h2>Vendidos</h2>
+  <h2 id="ven-titulo">Vendidos</h2>
   <div class="det" id="ven-cuerpo"></div>
   <div class="botones" id="ven-botones"></div>
 </section>
@@ -891,10 +946,23 @@ function ventas() {
   var v = S.ventas, h = "";
   if (v && S.resumen) h = v.lista.length ? "💰 <b>" + v.lista.length + (v.lista.length === 1 ? " vendido" : " vendidos") + "</b>" + (v.medio != null ? " · a " + euros(v.medio) + (S.resumen.porMl ? " / 100 ml" : "") : "") + " ›" : "💰 Vendidos: aún ninguno" + (v.vigilando ? " · vigilando " + v.vigilando : "") + " ›";
   poner($("ventas"), h);
+  var l = S.recos || [];
+  poner($("recos"), !l.length ? "" : "💡 <b>" + (l.length === 1 ? "1 recomendación" : l.length + " recomendaciones") + "</b> · hasta +" + euros(l[0].gana) + " ›");
+}
+function abrirRecos() {
+  $("ven-titulo").textContent = "Recomendaciones";
+  $("ven-cuerpo").innerHTML = '<div class="ayuda">Anuncios de todas tus búsquedas más baratos que otros iguales que ya se han vendido. Sin contar el envío.</div>' +
+    S.recos.map(function (a) {
+      return '<div class="ven" data-acc="abrir" data-id="' + esc(a.id) + '">' + (a.foto ? '<img alt="" src="' + esc(a.foto) + '">' : "") + '<div class="cuerpo">' + esc(a.titulo) +
+        "<small>Se ha vendido a <b>" + euros(a.vendido) + "</b> (" + (a.n === 1 ? "solo 1 venta" : a.n + " ventas") + ")</small><small>Este lo pagas a <b>" + euros(a.pagas) + "</b> · " + (a.plataforma === "wallapop" ? "Wallapop" : "Vinted") + (a.envio === false ? " · solo en mano" : "") + "</small><small>" + esc(a.busqueda) + '</small></div><span class="va">+' + euros(a.gana) + "</span></div>";
+    }).join("") + '<div class="ayuda">Antes de comprar, mira en el anuncio que sea el mismo y cuánto queda en el bote.</div>';
+  $("ven-botones").innerHTML = '<button class="guardar" data-acc="cancelar">Cerrar</button>';
+  abrirHoja("hoja-ven");
 }
 function abrirVentas() {
   var v = S.ventas;
-  $("ven-cuerpo").innerHTML = '<div class="ayuda">Cuando un anuncio de esta búsqueda deja de salir, la app mira si se ha vendido (unos pocos cada vez que la abres). El precio es el que pedía: si hubo rebaja, no se sabe.' + (v.conVentas ? " Lo que ganarías ya se calcula con estos precios." : "") + "</div>" +
+  $("ven-titulo").textContent = "Vendidos";
+  $("ven-cuerpo").innerHTML = '<div class="ayuda">Cuando un anuncio de esta búsqueda deja de salir, la app mira si se ha vendido (unos pocos cada vez que la abres). El precio es el que pedía: si hubo rebaja, no se sabe. Si hay algo igual más barato, sale en «Recomendaciones».</div>' +
     v.lista.map(function (a) { return '<div class="ven" data-acc="abrir" data-id="' + esc(a.id) + '">' + (a.foto ? '<img alt="" src="' + esc(a.foto) + '">' : "") + '<div class="cuerpo">' + esc(a.titulo) + "<small>" + (a.plataforma === "wallapop" ? "Wallapop" : "Vinted") + " · visto vendido " + esc(a.hace) + (a.dias != null ? " · tardó unos " + a.dias + (a.dias === 1 ? " día" : " días") : "") + "</small></div><b>" + euros(a.precio) + "</b></div>"; }).join("") +
     '<div class="ayuda">Vigilando ' + v.vigilando + " que han dejado de salir." + (v.dudas ? " Hay páginas que no entiendo: toca «Copiar pista» y pégalo en el chat." : "") + "</div>";
   $("ven-botones").innerHTML = (v.dudas ? '<button data-acc="ven-copiar">Copiar pista</button>' : "") + '<button class="guardar" data-acc="cancelar">Cerrar</button>';
@@ -934,7 +1002,7 @@ function carta(a) {
   if (a.reservado) pagas.unshift("Reservado");
   if (a.envio != null) pagas.push(a.envio ? "Envío" : "Solo en mano");
   var meta = [a.ciudad, a.publicado, a.marca, a.estado, a.talla ? "talla " + a.talla : ""].filter(Boolean).join(" · ");
-  return '<a class="carta' + (a.ganga ? " ganga" : "") + '" data-acc="abrir" data-id="' + esc(a.id) + '"><div class="foto">' + (a.img ? '<img alt="" src="' + esc(a.img) + '">' : "") + (a.nuevo ? '<span class="nuevo">Nuevo</span>' : "") + chapa(a) + '<span class="sitio s-' + a.plataforma + '">' + (a.plataforma === "wallapop" ? "Wallapop" : "Vinted") + '</span><button class="comprar" data-acc="compre" data-id="' + esc(a.id) + '" aria-label="Lo he comprado">＋</button>' + corazon(a.id, a.url) + '</div><div class="texto"><div class="precio">' + euros(a.precio) + '' + (a.costaba ? "<s>" + euros(a.costaba) + "</s>" : "") + '</div><div class="pagas">' + esc(pagas.join(" · ")) + '</div>' + (a.gana > 0 ? '<div class="gana">' + (S.ventas && S.ventas.conVentas ? "A precio de lo vendido ganas " : "A precio normal ganas ") + euros(a.gana) + (a.plataforma === "wallapop" ? " (sin envío)" : "") + "</div>" : "") + '<div class="titulo">' + esc(a.titulo) + '</div><div class="meta">' + esc(meta) + '</div><div class="vend"></div></div></a>';
+  return '<a class="carta' + (a.ganga ? " ganga" : "") + '" data-acc="abrir" data-id="' + esc(a.id) + '"><div class="foto">' + (a.img ? '<img alt="" src="' + esc(a.img) + '">' : "") + (a.nuevo ? '<span class="nuevo">Nuevo</span>' : "") + chapa(a) + '<span class="sitio s-' + a.plataforma + '">' + (a.plataforma === "wallapop" ? "Wallapop" : "Vinted") + '</span><button class="comprar" data-acc="compre" data-id="' + esc(a.id) + '" aria-label="Lo he comprado">＋</button>' + corazon(a.id, a.url) + '</div><div class="texto"><div class="precio">' + euros(a.precio) + '' + (a.costaba ? "<s>" + euros(a.costaba) + "</s>" : "") + '</div><div class="pagas">' + esc(pagas.join(" · ")) + '</div>' + (a.gana > 0 ? '<div class="gana">' + (a.deVentas ? "A precio de lo vendido ganas " : "A precio normal ganas ") + euros(a.gana) + (a.plataforma === "wallapop" ? " (sin envío)" : "") + "</div>" : "") + '<div class="titulo">' + esc(a.titulo) + '</div><div class="meta">' + esc(meta) + '</div><div class="vend"></div></div></a>';
 }
 // Cada recuadro se hace una vez y se queda en su sitio: solo se rehace el que trae algo distinto, y los likes y el vendedor se
 // escriben dentro. Si se rehicieran todos cada vez que llega un dato, las fotos parpadearían.
@@ -1087,6 +1155,7 @@ function acc(a, d) {
   else if (a === "solo") { S.solo = !S.solo; pintar(); ir("solo/" + (S.solo ? 1 : 0)); }
   else if (a === "sitio") { sitio = d.v; pintar(); }
   else if (a === "ventas") abrirVentas();
+  else if (a === "recos") abrirRecos();
   else if (a === "ven-copiar") { ir("ven-copiar/"); cerrarForm(); }
   else if (a === "orden") { S.orden = { ganga: "precio", precio: "nuevo", nuevo: "ganga" }[S.orden]; sitios(); ir("orden/" + S.orden); }
   else if (a === "avisos") { S.avisos = !S.avisos; pintar(); ir("avisos/" + (S.avisos ? 1 : 0)); }
@@ -1128,7 +1197,7 @@ pintar(S);
 </script></body></html>`;
 
 if (typeof module !== "undefined") {
-  module.exports = { vigilar, comoEsta, resumenVentas, anuncioDeEnlace, idDeEnlace, leerFicha, leerPaginaWallapop, urlWallapop, plataformasDe, urlAnuncio, resumenFiltros, motivo, leerDetalle, leerEnlace, urlBusqueda, ESTADOS, leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, sinRepetidas, estaViejo, hayVersionNueva, VERSION, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
+  module.exports = { versionDe, vendidoComo, recomendar, vigilar, comoEsta, resumenVentas, anuncioDeEnlace, idDeEnlace, leerFicha, leerPaginaWallapop, urlWallapop, plataformasDe, urlAnuncio, resumenFiltros, motivo, leerDetalle, leerEnlace, urlBusqueda, ESTADOS, leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, sinRepetidas, estaViejo, hayVersionNueva, VERSION, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
 }
 
 // ---------- Lo que se ejecuta en el iPhone ----------

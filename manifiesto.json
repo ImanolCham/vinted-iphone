@@ -1,14 +1,14 @@
 {
-  "numero": 16,
+  "numero": 17,
   "novedades": [
-    "Vendidos: cuando un anuncio de tu búsqueda deja de salir, la app mira si se ha vendido y apunta a qué precio estaba.",
-    "Toca «💰 Vendidos» para ver la lista y cuánto tardaron.",
-    "Con 4 o más ventas, lo que ganarías se calcula con esos precios."
+    "Recomendaciones: si algo se ha vendido y hay otro igual más barato, te dice a cuánto se vendió, a cuánto está este y cuánto ganarías.",
+    "Compara lo mismo con lo mismo: un Intensely solo con otros Intensely, y de tamaño parecido.",
+    "Salen las de todas tus búsquedas juntas, la que más deja primero."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 126705
+      "longitud": 131637
     },
     {
       "archivo": "Vinted-Actualizar.js",
