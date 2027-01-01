@@ -1,12 +1,16 @@
 {
-  "numero": 11,
+  "numero": 12,
   "novedades": [
-    "Pestaña Favoritos: guarda anuncios con el ♡, pegando un enlace copiado de Vinted o compartiéndolos. Avisa si bajan de precio."
+    "Ahora también busca en Wallapop: sus anuncios salen mezclados con los de Vinted, cada uno con su etiqueta.",
+    "Botón «Solo con envío» para quitar los de Wallapop que son solo en mano.",
+    "Los favoritos valen también para Wallapop: con el ♡ o pegando su enlace.",
+    "Campana 🔕: enciéndela y, con el widget puesto, te avisa de las gangas nuevas.",
+    "En «⋯» puedes quitar Wallapop de una búsqueda."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 93170
+      "longitud": 107002
     },
     {
       "archivo": "Vinted-Actualizar.js",
