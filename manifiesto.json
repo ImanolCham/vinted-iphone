@@ -1,12 +1,15 @@
 {
-  "numero": 6,
+  "numero": 7,
   "novedades": [
-    "Arreglado: los botones (Guardar, Vender…) no llegaban a la app en el iPhone. Ahora se avisa como lo hace el panel de Gastos, con reintento si hace falta."
+    "Arreglado de verdad el botón Guardar. La app se paraba sola nada más abrirse y no quedaba nadie para contestar.",
+    "Por lo mismo no se ponía al día ni salían los likes y la valoración del vendedor. Ahora sí.",
+    "Una búsqueda nueva enseña sus primeros anuncios en cuanto llegan, aunque la guardes mientras lee otra.",
+    "Si algo falla, lo verás escrito arriba."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 67201
+      "longitud": 75795
     },
     {
       "archivo": "Vinted-Actualizar.js",
