@@ -1,17 +1,14 @@
 {
-  "numero": 18,
+  "numero": 19,
   "novedades": [
-    "Pantalla nueva: los anuncios salen mucho más arriba, y Gangas, Favoritos e Inventario están abajo.",
-    "Toca ⋯ en un anuncio: lo que pagas, lo que piden otros, a cuánto se ha vendido y lo que ganarías. Ahí están «Lo he comprado» y «No me interesa».",
-    "Cada anuncio se compara solo con los que son como él (misma versión y tamaño), así que las gangas son más de fiar.",
-    "Widget nuevo con las fotos de las mejores gangas de todas tus búsquedas, y avisos también cuando baja un favorito. Toca la campana para ponerlo.",
-    "Inventario: a cuánto se vendería ahora lo que tienes, y lo que llevas ganado este mes.",
-    "Copia de seguridad en tu iCloud, por si cambias de iPhone."
+    "Los botes a medias ya no engañan: si queda la mitad, las cuentas salen por lo que queda.",
+    "La app lee la descripción de los anuncios y te avisa si parece una imitación, un bote vacío o solo la caja. También dice si va sin caja o con algún defecto.",
+    "Antes de avisarte de una ganga, el widget abre el anuncio para comprobar que no sea una de esas."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 172492
+      "longitud": 197606
     },
     {
       "archivo": "Vinted-Actualizar.js",

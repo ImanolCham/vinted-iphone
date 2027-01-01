@@ -14,6 +14,7 @@ const BUSQUEDAS_INICIALES = [
 ];
 const DESCUENTO_GANGA = 0.3; // ganga = al menos un 30 % más barato que lo normal
 const MINIMO_PARA_COMPARAR = 4; // con menos anuncios no se calcula lo «normal»
+const MINUTOS_GALLETAS = 30;
 const MINUTOS_VIEJO = 2; // al abrir, si lo guardado es más viejo, se vuelve a leer
 const MOSTRAR = 40; // anuncios que se enseñan de cada plataforma por búsqueda (y otros tantos cada vez que se toca «Ver más»)
 const MINUTOS_WIDGET = 20; // el widget no vuelve a leer una búsqueda antes de esto
@@ -25,7 +26,7 @@ const PAGINAS = 2; // páginas de resultados que se leen (cada una trae unos 48 
 const PAGINAS_WALLAPOP = 4; // las suyas son pequeñas: unos 10 anuncios y 100 veces menos peso que una de Vinted
 const MINUTOS_NUEVO = 60; // un anuncio es «Nuevo» si se vio por primera vez hace menos de esto
 const DOMINIO = "www.vinted.es";
-const VERSION = 18; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
+const VERSION = 19; // la misma que scriptable/version.json: si hay una más nueva publicada, la app avisa
 const WALLAPOP = "https://api.wallapop.com/api/v3/search?"; // contesta sin galletas ni sesión
 const REVISIONES_POR_VEZ = 6; // anuncios que han dejado de salir y se miran cada vez, por si se han vendido
 const DIAS_VIGILANDO = 30;
@@ -98,7 +99,7 @@ function leerPagina(html) {
 
 // ---- Wallapop ----
 // Lo que no dice ningún anuncio de Wallapop (marca, estado, talla, lo que se paga en total) va vacío.
-// Los mililitros y la marca buscada se miran también en la descripción (que no se guarda): en el título faltan a menudo.
+// La descripción no se guarda: de ella se saca la marca buscada y lo que diga del bote, de si es el original… (`senales`).
 // Devuelve { anuncios, siguiente } («siguiente» sirve para pedir otra página) o null si no es lo que se esperaba.
 function leerPaginaWallapop(texto, cfg) {
   let j;
@@ -112,16 +113,15 @@ function leerPaginaWallapop(texto, cfg) {
     const foto = it.images && it.images[0] && it.images[0].urls;
     const env = it.shipping;
     const entero = sinAcentos(it.title + " " + (it.description || ""));
-    const tamanos = new Set((entero.match(/\d+(?:[.,]\d+)?\s*ml\b/g) || []).map(mililitros)); // si habla de varios, no se sabe cuál es
     anuncios.push({
       id: "w-" + it.id, plataforma: "wallapop", titulo: String(it.title).trim(), precio, total: null, marca: ((cfg && cfg.marcas) || []).find((m) => entero.includes(sinAcentos(m))) || "", estado: "", talla: "",
-      mlDicho: tamanos.size === 1 ? [...tamanos][0] : null,
       foto: foto ? foto.medium || foto.small || foto.big || null : null,
       url: "https://es.wallapop.com/item/" + encodeURIComponent(it.web_slug),
       envio: env ? !!(env.item_is_shippable && env.user_allows_shipping) : null, // null = no lo dice
       ciudad: (it.location && it.location.city) || "",
       reservado: !!(it.reserved && it.reserved.flag),
       publicado: Number.isFinite(it.created_at) ? it.created_at : null,
+      ...(it.description ? { leida: true } : {}), ...senales(it.title, it.description, cfg),
     });
   }
   return { anuncios, siguiente: (j.meta && j.meta.next_page) || null };
@@ -148,20 +148,120 @@ const ORDENES = ["ganga", "precio", "nuevo"];
 function ordenar(l, orden) {
   if (orden !== "precio" && orden !== "nuevo") return l; // ya vienen por descuento
   const cuanto = (a) => (orden === "nuevo" ? a.puesto : a.total != null ? a.total : a.precio);
-  return l.slice().sort((a, b) => !!a.reservado - !!b.reservado || cuanto(a) - cuanto(b));
+  return l.slice().sort((a, b) => apartado(a) - apartado(b) || cuanto(a) - cuanto(b));
 }
+const apartado = (a) => !!(a.reservado || a.ojo); // lo reservado, las imitaciones y los botes vacíos van al final y no son gangas
 const urlAnuncio = (a) => a.url || "https://" + DOMINIO + "/items/" + a.id;
 
-function mililitros(titulo) {
-  const m = String(titulo || "").match(/(\d+(?:[.,]\d+)?)\s*ml\b/i);
-  if (!m) return null;
-  const n = parseFloat(m[1].replace(",", "."));
-  return n >= 2 && n <= 1000 ? n : null;
+// ---- cuánto perfume hay ----
+// Lo que cabe y lo que queda se dice de mil maneras y en varios idiomas. Sin mirarlo, un bote a medias parece una ganga enorme.
+const N = "(\\d+(?:\\.\\d+)?)";
+const MAS_O_MENOS = "(?:\\s*(?:unos|unas|una|un|el|la|los|las|aproximadamente|aprox|mas de|casi|sobre|alrededor de|cerca de|al menos|minimo|todavia|aun|solo|de|environ|encore|plus de|circa|about|around|approx|ancora|piu di|quase|ca|~|≈|:)\\.?\\s*){0,4}\\s*";
+const QUEDA = "\\b(?:quedan?|restan?|restano|restam|restent?|reste|rimane|rimangono|rimast[oi]|sobran?|conserva|contiene|tiene|remaining|noch|nog|rest)\\b" + MAS_O_MENOS;
+const QUE_QUEDAN = "\\s*(?:left|remaining|restantes?|restants?|rimanenti|rimasti|que quedan?)\\b";
+const USADO = "\\b(?:usad[oa]s?|gastad[oa]s?|consumid[oa]s?|faltan?|utilisee?s?|manquent?|manque|usat[oaie]|mancano?|manca|used|missing|verbraucht|gebruikt)\\b";
+const LLENO = "\\b(?:llen[oa]|full|pleine?|remplie?|pien[oa]|chei[oa]|voll|gefullt|fullstand|nivel|niveau|livello|level)\\b";
+// Lo que habla del precio y no del bote: «al 50 % de descuento», «a mitad de precio».
+const ES_PRECIO = new RegExp(["(?:\\b(?:al|a|un)\\s+|-)?" + N + "\\s*%\\s*(?:de\\s+)?(?:descuento|dto|dcto|off|menos|rebaja\\w*|sconto|remise|desconto|discount|reduction|rabatt)\\b",
+  N + "\\s*%\\s*(?:del?|du|of)?\\s*(?:su\\s+|lo\\s+)?(?:que\\b|precio|pvp|valor|coste|prix|prezzo|preco|price)", "\\b(?:descuento|dto|rebaja\\w*|oferta|sconto|remise|desconto|discount|promo\\w*)\\s*(?:del?|al|a|di|of|du)?\\s*" + N + "\\s*%",
+  "\\b(?:vend\\w*|dejo|sale|compr\\w*|cuesta|vale|pag\\w*)\\b[^.,;\\n]{0,20}\\bla\\s+mitad", "\\b(?:mitad|moitie|meta|metade|half|halb\\w*)\\s+(?:de\\s+|del\\s+|du\\s+|do\\s+|the\\s+)?(?:su\\s+|lo\\s+)?(?:que|precio|valor|coste|pvp|prix|prezzo|preco|price|preis|off)\\b", "-" + N + "\\s*%"].join("|"), "g");
+// Cada forma de decirlo y qué quiere decir: { queda } o { gastado } en ml, o la { parte } que queda. «de(n)»: los otros tamaños de los que se habla,
+// mayores que n (en «Perfume usado 50 ml», 50 es el tamaño). Van en orden: manda la primera que vale. Las marcadas con «b» son ambiguas: en una
+// descripción solo cuentan si la frase habla del bote («pago la mitad»); las marcadas con «i» se dan la vuelta detrás de «usado» («gastado un cuarto»).
+const FORMAS = [
+  [N + "\\s*(ml)?\\s*(?:/|\\b(?:de los|de|sobre|sur|von|out of|of|su|di|van)\\b)\\s*" + N + "\\s*ml\\b", ([n, ml, de]) => +n <= +de && (ml || n >= 10) && { queda: +n, ml: +de }], // 80/100 ml, 80 ml de 100 ml
+  [N + "\\s*/\\s*" + N + "(?![\\d/%]|\\s*ml\\b)", ([n, de], mayores) => +n < +de && n >= 10 && (mayores(n).includes(+de) ? { queda: +n } : +de === 100 && { parte: n / 100 }), "b"], // «200 ml, 180/200»
+  [N + "\\s*ml" + QUE_QUEDAN + "(?!\\s*\\d)", ([n]) => ({ queda: +n })],
+  [QUEDA + N + "\\s*ml\\b", ([n]) => ({ queda: +n })],
+  [USADO + MAS_O_MENOS + "(all'|al?)?\\s*" + N + "\\s*%", ([al, n]) => ({ parte: al && n >= 50 ? n / 100 : 1 - n / 100 })], // «usado al 80 %»: le queda el 80
+  [N + "\\s*%\\s*(?:" + USADO + "|(?:vaci[oa]|vide|vuot[oa]|empty|leer|vazi[oa])\\b)", ([n]) => ({ parte: 1 - n / 100 })],
+  [QUEDA + N + "\\s*%", ([n]) => ({ parte: n / 100 })],
+  [N + "\\s*%(?:\\s*" + LLENO + "|" + QUE_QUEDAN + "|\\s*del? (?:producto|contenido|bote|frasco|perfume)\\b)", ([n]) => ({ parte: n / 100 })],
+  [LLENO + MAS_O_MENOS + "(?:all'|al|a|au|at|zu)?\\s*" + N + "\\s*%", ([n]) => ({ parte: n / 100 })],
+  ["(?:^|[^a-z])(?:all'|al|a|au|con|con el|con un)\\s*" + N + "\\s*%", ([n]) => ({ parte: n / 100 }), "b"],
+  [USADO + MAS_O_MENOS + N + "\\s*ml\\b", ([n], mayores) => mayores(n).length && { gastado: +n }],
+  [N + "\\s*ml\\s*" + USADO, ([n], mayores) => mayores(n).length && { gastado: +n }],
+  ["(?:" + QUEDA + "|~|≈|\\baprox\\b\\.?)\\s*" + N + "(?=\\s*(?:$|[).,;!/+-]))", ([n], mayores) => n >= 10 && mayores(n).length && { queda: +n }], // «125 ml, quedan 100»
+  ["\\(\\s*" + N + "\\s*ml\\b", ([n], mayores) => mayores(n).length && { queda: +n }], // «100 ml (80 ml)»
+  ["(?:~|≈|\\bunos\\b|\\baprox\\b\\.?|\\benviron\\b|\\bcirca\\b)\\s*" + N + "\\s*ml\\b", ([n], mayores, esTitulo) => (!esTitulo || mayores(n).length) && { queda: +n }], // de uno entero nadie dice «unos 100 ml»
+  ["\\b(?:casi|practicamente|presque|quasi|almost|nearly|fast|quase|bijna)\\s+(?:vaci[oa]|acabad[oa]|terminad[oa]|gastad[oa]|vide|vuot[oa]|empty|leer|leeg|vazi[oa])\\b|\\bquedan?\\s+(?:muy\\s+)?poc[oa]s?\\b(?!\\s+(?:stock|tiempo|unidades|espacio))|\\bultimas gotas\\b|\\breste\\s+(?:tres\\s+)?peu\\b", () => ({ parte: 0.15 })],
+  ["\\b(?:mas|plus|piu|more|over|mais|(menos|moins|meno|less|under))\\b(?:\\s+(?:de|di|della|da|que|than|la)){0,2}\\s+(?:mitad|moitie|metade|meta|half)\\b", ([menos]) => ({ parte: menos ? 0.4 : 0.6 }), "bi"],
+  ["\\b(?:mitad|moitie|metade|meta|halbvoll|halbleer|halfvol|a medias)\\b|\\b(?:medi[oa]|mezz[oa]|meio|meia|half|halb)\\s+(?:bote|frasco|botella|envase|tarro|perfume|llen[oa]|vaci[oa]|gastad[oa]|usad[oa]|pien[oa]|vuot[oa]|flacone|boccetta|chei[oa]|vazi[oa]|full|empty|left|bottle|used|voll|leer|flasche)\\b", () => ({ parte: 0.5 }), "bi"],
+  ["(?:^|[^\\d/.])([1-9])/([2-9]|10)(?![\\d/%]|\\s*(?:ml|unidades|uds?|h|horas|dias|anos|ans|meses|veces|usos|sprays?|pulveriza\\w*|toques)\\b)", ([n, de]) => +n < +de && { parte: n / de }, "bi"],
+  ["\\b(?:tres|trois|tre|three|3)\\s+(?:cuartos|cuartas partes|quarts|quarti|quarters)\\b", () => ({ parte: 0.75 }), "bi"],
+  ["\\b(?:dos|deux|due|two|2)\\s+(?:tercios|terceras partes|tiers|terzi|thirds)\\b", () => ({ parte: 0.67 }), "bi"],
+  ["\\b(?:un|una|one|1)\\s+(?:tercio|tercera parte|tiers|terzo|third)\\b", () => ({ parte: 0.33 }), "bi"],
+  ["\\b(?:un|una|one|1)\\s+(?:cuarto|cuarta parte|quart|quarto|quarter)\\b", () => ({ parte: 0.25 }), "bi"],
+  [N + "\\s*%(?=\\s*(?:$|[).,;!/+-]))", ([n], mayores, esTitulo) => esTitulo && n >= 50 && { parte: n / 100 }], // «100 ml 90 %»
+].map(([re, es, dudas]) => [new RegExp(re, "g"), es, dudas || ""]);
+const DEL_BOTE = new RegExp(LLENO + "|" + USADO + "|\\b(?:queda|quedan|resta|reste|restano|rimane|restam|left|bote|frasco|botella|envase|flacon|flacone|bottle|contenido|nivel|esta|tiene)\\b");
+const TAMANOS = [5, 7.5, 10, 15, 20, 30, 40, 50, 60, 75, 80, 90, 100, 125, 150, 200];
+const deOnzas = (n) => TAMANOS.find((x) => Math.abs(x - n * 29.57) / x < 0.06) || Math.round(n * 29.57);
+
+// Lo que dice un texto: { ml: lo que cabe, queda, gastado, parte }, y null lo que no dice. En un título el tamaño es el primero que sale, aunque
+// falte «ml»; en una descripción, si habla de varios, no se sabe cuál es. «otro»: el tamaño que ya se sabe (por el título).
+function leerBote(texto, esTitulo, otro) {
+  const b = { ml: null, queda: null, gastado: null, parte: null };
+  let t = sinAcentos(texto).replace(/(\d),(\d)/g, "$1.$2").replace(/(\d)\s*(?:mililitros?|millilitres?|millilitri|milliliters?|mls)\b/g, "$1 ml").replace(/(\d+(?:\.\d+)?)\s*cl\b/g, (_, n) => n * 10 + " ml")
+    .replace(/\s*(?:por ciento|per cento|por cento|pour cent|percent|prozent)\b/g, "%").replace(/\b(?:mas o menos|plus ou moins|piu o meno|mais ou menos|more or less)\b/g, "aprox").replace(/(\d)\s*\+\s*(\d+\s*ml\b)/g, "$1 ml + $2"); // «100 + 15 ml»
+  const conMl = /\d\s*ml\b/.test(t);
+  t = t.replace(/(\d+(?:\.\d+)?)\s*(?:fl\.?\s*)?(?:oz|onzas?)\b/g, (_, n) => (conMl ? " " : deOnzas(n) + " ml")).replace(ES_PRECIO, " ");
+  const tamanos = (x) => (x.match(/\d+(?:\.\d+)?\s*ml\b/g) || []).map(parseFloat).filter((n) => n >= 2 && n <= 1000);
+  for (const [re, es, dudas] of FORMAS) {
+    for (const m of [...t.matchAll(re)]) {
+      const resto = t.slice(0, m.index) + " " + t.slice(m.index + m[0].length);
+      const r = es(m.slice(1), (n) => tamanos(resto).concat(otro || []).filter((x) => x > n), esTitulo);
+      if (!r || r.parte <= 0 || r.parte > 1) continue;
+      if (dudas) {
+        const antes = t.slice(0, m.index).split(/[.,;!?()\n]/).pop();
+        if (/\b(?:estado|condicion|etat|condition|stato|nota)\s*:?\s*$/.test(antes)) continue; // «estado 8/10»
+        if (!esTitulo && !DEL_BOTE.test(antes + m[0] + t.slice(m.index + m[0].length).split(/[.,;!?()\n]/)[0])) continue; // «pago la mitad»
+        if (new RegExp(USADO + "[^%\\d]{0,15}$").test(antes) && dudas.includes("i")) r.parte = 1 - r.parte; // «gastado un cuarto»
+      }
+      if (b.queda == null && b.gastado == null && b.parte == null) Object.assign(b, r);
+      t = resto;
+      break;
+    }
+  }
+  const quedan = tamanos(t);
+  if (!b.ml) b.ml = esTitulo ? quedan[0] || sinUnidad(t) : new Set(quedan).size === 1 ? quedan[0] : null;
+  // «200 ml 180 ml»: el otro, si es menor y no es un tamaño de los que se venden, es lo que queda
+  if (esTitulo && b.queda == null && b.gastado == null && b.parte == null) b.queda = quedan.slice(1).find((n) => n < b.ml && n > 20 && !TAMANOS.includes(n)) || null;
+  return b;
+}
+// «Stronger With You Intensely 100»: un tamaño de los de siempre, si no parece un precio, una talla o parte del nombre.
+function sinUnidad(t) {
+  for (const m of t.matchAll(/(^|[\s(,;:·-])(30|50|75|100|125|150|200)(?=$|[\s),.;:!·-])/g)) {
+    const antes = t.slice(0, m.index + m[1].length), luego = t.slice(m.index + m[0].length);
+    if (!/(?:\bn[oº°]?|\bnum|\bnumero|\btalla|\bx)\.?\s*$/.test(antes) && !/^[\s),.;:!·-]*(?:€|%|\d|(?:euros?|eur|e|ans?|anos?|unidades?|uds?|muestras?|cm|mm|gr?|x|h|horas?|puntos?)\b)/.test(luego)) return +m[2];
+  }
+  return null;
 }
 
 // La misma prenda se anuncia con varios nombres (y en varios idiomas).
 const SINONIMOS = [["jersey", "jersei", "sueter", "pullover", "pull", "sweater", "jumper"], ["sudadera", "sweatshirt", "hoodie", "sweat"], ["zapatillas", "deportivas", "sneakers", "bambas"], ["chaqueta", "cazadora", "jacket"], ["pantalon", "pantalones", "trousers"], ["camiseta", "t-shirt", "tshirt"]];
 const variantes = (p) => SINONIMOS.find((g) => g.includes(p) || g.includes(p.replace(/s$/, ""))) || [p];
+
+// Si una palabra a descartar cuenta en este título. No cuenta si va negada («sin caja», «no es imitación»), ni si es algo que viene con el perfume
+// («con su caja», «+ 2 muestras»): «caja» a secas es que se vende solo la caja.
+const NEGADO = /\b(?:no|ni|sin|nada|nunca|jamas|ningun[oa]?|not|non|pas|sans|senza|ohne|kein\w*|aucune?|sem|nao|without)\b['\s]*(?:(?:es|son|esta|se|trata|vendo|tiene|tengo|lleva|incluye|trae|viene|hay|conservo|con|la|las|el|los|su|sus|de|d|del|una?|unas|unos|ninguna?|ningun|ha|est|une|des|it|is|an?|the|di)\b['\s]*){0,4}$/;
+const VIENE_CON = /(?:[+&]|\b(?:con|y|e|mas|incluye|tiene|lleva|trae|conserva|with|and|avec|et|mit|und|com)\b)\s*(?:\d+\s*)?(?:(?:su|sus|la|el|una|un|unas|the|its|sa|son|mini)\s+)*$/;
+const CAJA_DEL_BOTE = /^\s+(?:(?:original|blanca|nueva|abierta)\s+)?(?:original|blanca|precintada|sellada|cerrada|incluida|(?:y|\+|con)\s+(?:el\s+|su\s+)?(?:bote|frasco|botella|perfume|colonia))\b(?!\s+vaci)/; // «100 ml, caja precintada», «caja y bote»
+const SOLO = /\b(?:solo|solamente|unicamente|only|just|seulement|nur)\s+(?:la\s+)?$/;
+const DENTRO_DE = /\b(?:en|dans|in|nella)\s+(?:(?:su|la|una|sa|its|the|sua)\s+)*$/;
+function sobra(t, palabra) {
+  const d = sinAcentos(palabra);
+  for (let i = d ? t.indexOf(d) : -1; i >= 0; i = t.indexOf(d, i + 1)) {
+    const antes = t.slice(0, i), luego = t.slice(i + d.length);
+    if (/^[a-z0-9]/.test(d) && /[a-z0-9]$/.test(antes)) continue; // «encaja» no es «caja»
+    if (/[a-z0-9]$/.test(d) && /^(?!e?s\b)[a-z0-9]/.test(luego)) continue; // ni «vídeo» es «vide»
+    if (NEGADO.test(antes)) continue;
+    if (/^(?:caja|box|muestra|echantillon|decant)$/.test(d) && VIENE_CON.test(antes)) continue;
+    if (/^(?:caja|box)$/.test(d) && (DENTRO_DE.test(antes) || (CAJA_DEL_BOTE.test(luego) && !SOLO.test(antes) && (antes.trim() || !/^\s+(?:original|blanca)/.test(luego))))) continue;
+    return true;
+  }
+  return false;
+}
 
 // Por qué se descarta un anuncio (o null si vale). La marca va aparte del título, así que las palabras buscadas se miran en los dos.
 // Lo que el anuncio no dice (la talla; en Wallapop, tampoco el estado) no sirve para descartarlo.
@@ -171,7 +271,7 @@ function motivo(a, cfg) {
   const todo = t + " " + marca;
   const palabras = (cfg.palabras || cfg.texto.split(/\s+/)).map(sinAcentos).filter(Boolean);
   if (!palabras.every((p) => variantes(p).some((x) => todo.includes(x)))) return "el título";
-  if ((cfg.descartar || []).some((d) => t.includes(sinAcentos(d)))) return "las palabras a descartar";
+  if ((cfg.descartar || []).some((d) => sobra(t.replace(VIDE_DRESSING, " "), d))) return "las palabras a descartar";
   if ((cfg.maxPrecio != null && a.precio > cfg.maxPrecio) || (cfg.minPrecio != null && a.precio < cfg.minPrecio)) return "el precio";
   if ((cfg.estados || []).length && plataformaDe(a) !== "wallapop" && !cfg.estados.some((x) => sinAcentos(x) === sinAcentos(a.estado))) return "el estado";
   if ((cfg.marcas || []).length && !cfg.marcas.some((x) => todo.includes(sinAcentos(x)))) return "la marca";
@@ -196,13 +296,25 @@ function mediana(valores) {
 // Si falta alguna, se añade aquí. Las de cada grupo son la misma.
 const VERSIONES = [["intensely", "intense"], ["absolutely", "absolu"], ["elixir"], ["parfum"], ["toilette"], ["leather"], ["oud"], ["sandalwood"], ["freeze"], ["amber"], ["tobacco"], ["only"], ["sport"], ["extreme"],
   ["royal"], ["prive"], ["lucky"], ["victory"], ["legend"], ["legion"], ["aqua"], ["platinum", "platine"], ["flame"], ["najim"], ["energy"], ["infinite"], ["night"], ["profondo"], ["profumo"], ["blush"], ["supreme"], ["neon"], ["illicit"], ["dream"], ["fantasy"], ["paradise"], ["pacific"],
-  ["mujer", "woman", "women", "femme", "donna", "her", "she"], ["nino", "nina", "ninos", "ninas", "kids", "junior", "infantil", "bebe", "enfant", "bambino"], ["lote", "pack", "set", "estuche"], ["tester", "probador"], ["vacio", "vacia"]];
-const OTRA_COSA = ["nino", "lote", "vacio"]; // estas, si hay pocas, no se comparan con las demás: parecerían gangas sin serlo
+  ["mujer", "woman", "women", "femme", "donna", "her", "she"], ["nino", "nina", "ninos", "ninas", "kids", "junior", "infantil", "bebe", "enfant", "bambino"], ["lote", "pack", "set", "estuche"], ["tester", "probador"], ["vacio", "vacia"], ["cosmetica"], ["recarga"]];
+// En un perfume, lo que se llama igual y no lo es, dicho de otras maneras. En la ropa no se mira: «crema» es un color. Lo que viene de regalo
+// («100 ml + desodorante», «en su estuche») no cambia lo que se vende.
+const DE_PERFUME = [
+  ["vacio", "vaci[oa]s?|vides?|empty|vuot[oa]|vazi[oa]|leeg|(?:flakon|flasche)\\s+leer|leere[rs]?\\s+\\w*(?:flakon|flasche)"], // «leer» a secas es «leer descripción»
+  ["lote", "cofres?|coffrets?|kit|cofanetto|bundle"],
+  ["cosmetica", "gel|espuma|afeitar|desodorantes?|deodorante?s?|deo|stick|shave|aftershave|balsamo|balm|baume|crema|cream|creme|lotion|champu|shampoo|shampooing|jabon|soap|savon|sapone|ducha|shower|douche|doccia|barba|afeitado|corporal|body|hidratante|hair|cabello|bruma|mist|brume|vela|candle|bougie|candela|ambientador"],
+  ["recarga", "recargas?|refills?|recharges?|ricarica|nachfull\\w*"],
+].map(([que, dicho]) => [que, new RegExp("(?:[+&]|\\b(?:con|y|e|mas|with|and|avec|et|mit|und|com|no|no esta)\\b)\\s*(?:\\d+\\s*(?:ml\\s*)?)?(?:(?:de|su|el|la|un|una|mini)\\s+)*\\b(?:" + dicho + ")\\b", "g"), new RegExp("\\b(?:" + dicho + ")\\b", "g")]);
+const VARIOS = /\b(?:[2-9]|dos|tres|cuatro|cinco|seis)\s*(?:x\s*\d+(?:[.,]\d+)?\s*ml|botes|frascos|perfumes|colonias|botellas|unidades|uds|parfums|flacons|profumi|bottles)\b|(?:^|[^\d\s])\s*\bx\s*[2-9]\b(?!\s*(?:€|euro|cm|mm))/g; // «x2», «2 x 100 ml»
+const VIDE_DRESSING = /\bvide[\s-]+(?:dressing|grenier|placard|armoire|maison)\b/g; // «vaciar el armario», en francés: no es que esté vacío
+const OTRA_COSA = ["nino", "lote", "vacio", "cosmetica", "recarga"]; // estas, si hay pocas, no se comparan con las demás: parecerían gangas sin serlo
 // Cuáles lleva un título. «Eau de parfum» y «eau de toilette» son la concentración, que muchos no ponen: no cuentan. Y «parfum» a secas
 // solo es una versión detrás del nombre («Sauvage Parfum»): delante es «perfume» en francés («Parfum Sauvage»). La marca no es el nombre:
 // unos la ponen delante y otros detrás («Dior Sauvage Parfum», «Sauvage Parfum Dior»).
 function versionDe(titulo, cfg, marca) {
-  const t = sinAcentos(titulo).replace(/eau de (parfum|toilette)|\bed[pt]\b/g, " ").replace(/\b\d{1,2}\s*(anos|ans)\b/g, " nino ").split(/[^a-z0-9]+/).filter(Boolean); // «8 años» es de niño; «años 90», no
+  let u = sinAcentos(titulo).replace(/eau de (parfum|toilette)|\bed[pt]\b/g, " ").replace(/\b\d{1,2}\s*(anos|ans)\b/g, " nino ").replace(VIDE_DRESSING, " ").replace(/\b(?:con|en|sin|y)\s+(?:(?:su|el|un)\s+)?estuche\b/g, " ").replace(VARIOS, " lote ");
+  if (cfg.porMl) for (const [que, deRegalo, esEso] of DE_PERFUME) u = u.replace(deRegalo, " ").replace(esEso, " " + que + " ");
+  const t = u.split(/[^a-z0-9]+/).filter(Boolean); // «8 años» es de niño; «años 90», no
   const buscadas = (cfg.palabras || String(cfg.texto || "").split(/\s+/)).map(sinAcentos);
   const sinMarca = buscadas.filter((x) => !sinAcentos(marca).split(/[^a-z0-9]+/).includes(x));
   const sitios = (sinMarca.length ? sinMarca : buscadas).map((x) => t.indexOf(x)).filter((i) => i >= 0);
@@ -210,19 +322,98 @@ function versionDe(titulo, cfg, marca) {
   const son = VERSIONES.filter((g) => g.some((x) => t.includes(x)) && (g[0] !== "parfum" || t.indexOf("parfum") > nombre)).map((g) => g[0]);
   return (son.length > 1 ? son.filter((x) => x !== "parfum") : son).join("+");
 }
-const mlDe = (a) => mililitros(a.titulo) || a.mlDicho || null;
+// El bote de un anuncio: { ml: lo que cabe, queda: los ml que tiene }. Si no dice cuánto queda, se cuenta como lleno. Manda el título; lo que falte,
+// lo de la descripción («mlDicho», «quedaDicho»).
+function boteDe(a) {
+  const t = leerBote(a.titulo, true);
+  let ml = t.ml || a.mlDicho || null;
+  const queda = t.queda || (ml && t.gastado < ml && t.gastado ? ml - t.gastado : null) || (ml && t.parte ? ml * t.parte : null) || a.quedaDicho || ml;
+  if (queda > ml) ml = queda; // «quedan 40 ml», sin decir de cuánto
+  return { ml, queda: queda === ml ? ml : Math.max(1, Math.round(queda)) };
+}
+
+// ---- lo que dice la descripción ----
+// De la descripción de un anuncio solo se guardan estas señales, nunca el texto: «mlDicho» y «quedaDicho» (lo que no diga el título), «sinCaja» y
+// «ojo»: "imitacion", "vacio" (se vende el bote sin perfume) o "caja" (solo la caja). Un aviso de más («ojo con las imitaciones») haría perder un
+// buen anuncio: lo negado no cuenta, y «inspirado en» o «tipo» solo si detrás va el nombre de lo que se busca.
+const BOTE = "(?:botes?|frascos?|botellas?|envases?|tarros?|flacons?|flacone|flaconi|boccetta|bottles?|flakon)";
+const IMITACION = /\b(?:imitacion|imitation|imitazione|imitacao|replica|replique|falsificacion|falsificado|falsificada|contrefacon|contratipo|equivalencia|marca\s+blanca|fake|(dupe|clone?)|son\s+(?:unas?\s+)?(?:imitaciones|replicas|copias|dupes|falsificaciones)|(?:es|son)\s+(?:un[oa]?s?\s+)?fals[oa]s?|es\s+(?:una\s+)?(?:\w+\s+)?copia(?!\s+de\s+seguridad)|copia\s+(?:\w+\s+){0,2}?(?:del\s+original|exacta|barata|buena|identica|perfecta|china|1:1))\b([^.,;!?()\n]{0,45})/g;
+const COMO_EL = /\b(?:inspirad[oa]s?|inspiracion|inspired|inspiration|inspire|ispirat[oa]|basad[oa]|tipo(?!:)|estilo|alternativa|alternative|equivalente?|similar|parecid[oa]|identic[oa]|generic[oa]|recuerda|mism[oa]\s+(?:olor|aroma|fragancia)|huele\s+(?:\w+\s+){0,2}?(?:igual|como|a)|smells?\s+like|sent\s+comme|copia\s+de)\b([^.,;!?()\n]{0,45})/g;
+const NO_ORIGINAL = /\b(?:no|not|non|pas|nao)\s+(?:(?:es|son|est|is|e|sono|the|el|la|lo|un|una|an|a|totalmente)\s+|l')*original(?:e|es|s|i)?\b(?!\s+(?:la\s+|el\s+|the\s+)?(?:caja|box|packaging|bolsa|tapon|estuche))|\b(?:no\s+se|desconozco|no\s+(?:puedo\s+)?(?:garantizo|garantizar|asegurar|confirmar))\s+(?:si|que)\s+(?:es|sea)\s+(?:un\s+|el\s+|la\s+)?(?:original|autentic[oa])\b/g;
+const DE_TELA = /\b(?:piel|cuero|ante|pelo|borrego|borreguito|napa|lana|seda|marmol|madera|vison|zorro|plumas|cuello|bolsillo|fur|leather|suede)\b/; // «cuello de pelo de imitación» no es una imitación
+const VACIO = new RegExp("\\b" + BOTE + "\\s+((?:[a-z]+\\s+){0,3}?)(?:vaci[oa]s?|vides?|vuot[oa]|vazi[oa]|leer)\\b|\\bempty\\s+(?:[a-z]+\\s+){0,2}?bottles?\\b|\\b(?:esta|es|viene|va)\\s+(?:(?:completamente|totalmente|ya)\\s+)?vaci[oa]\\b|\\bfacti(?:ce|cio)\\b|\\b" + BOTE + "\\s+(?:[a-z]+\\s+){0,2}?(?:para\\s+rellenar|sin\\s+(?:perfume|contenido|liquido|colonia))\\b", "g");
+const SOLO_CAJA = /\b(?:solo|solamente|unicamente|only|nur|seulement)\s+(?:(?:se\s+vende|vendo|es|esta|hay|the|la)\s+)*(?:caja|box|boite|scatola)\b(?!\s+(?:esta|tiene|ha|se|un|presenta|algo|abierta|rota|danada|con))|\bcajas?\s+(?:original\s+)?vacias?\b|\bcaja\s+sin\s+(?:el\s+)?(?:perfume|bote|frasco|contenido)\b|\bno\s+(?:incluye|lleva|va|viene|trae|hay)\s+(?:con\s+)?(?:el\s+)?(?:perfume|bote|frasco|colonia)\b/;
+const SIN_CAJA = /\b(?:sin|without|sans|senza|sem|ohne)\s+(?:(?:la|su|the|sa|ni|tapon|bolsa|y)\s+)*(?:caja|box|boite|scatola|caixa|ovp)\b|\bno\s+(?:(?:tengo|tiene|incluye|conservo|lleva|hay|viene|con|dispongo|de|guardo|guarde|trae|la|su)\s+)+caja\b|\bcaja\s+no\s+inclu/;
+const DEFECTO = /\b(?:manch(?:as?|it[ao]s?|ad[oa]s?)|agujer(?:os?|itos?)|rot[oa]s?|roturas?|desgarr\w*|rasgad\w*|descosid\w*|taras?|defect\w*|desperfectos?|bolitas|pelotillas|decolorad\w*|destenid\w*|no\s+(?:funciona|pulveriza)|le\s+falta\s+(?:un|una|el|la|algun)\s+(?:boton|tapon|tapa|etiqueta|cremallera|cordon)|stains?|holes?|taches?|trous?|macchi[ae]|buc[oh]i?)\b/g;
+function ojoDe(texto, cfg) {
+  const t = sinAcentos(texto);
+  const busca = sinAcentos(cfg.texto); // quien busca botes vacíos o «dupe» ya sabe lo que hay
+  const palabras = (cfg.palabras || busca.split(/\s+/)).concat(cfg.marcas || []).map(sinAcentos).filter((p) => p && variantes(p).length < 2);
+  const nombre = palabras.some((p) => p.length > 3) ? palabras.filter((p) => p.length > 3) : palabras;
+  const dice = (x) => nombre.some((p) => x.includes(p));
+  // Si lo dice alguna vez sin negarlo. A «vale» le llega también lo que va antes en la frase.
+  const sale = (re, vale) => { for (const m of t.matchAll(re)) { const antes = t.slice(Math.max(0, m.index - 60), m.index); if (!NEGADO.test(antes) && vale(m, antes.split(/[.,;!?()\n]/).pop())) return true; } return false; };
+  if (!/imitacion|replica|dupe|clon|equivalen|inspira|tipo/.test(busca)) {
+    if (sale(IMITACION, (m, antes) => !(m[1] && /^\s+(?:de|du|del|of|di|da|a|al|von)\b/.test(m[2]) && !dice(m[2]) && !/calidad|qualit/.test(m[2])) && (cfg.porMl || !DE_TELA.test(antes.slice(-25) + m[2].slice(0, 20))))) return "imitacion"; // «dupe de Baccarat», en otro perfume, no
+    if (sale(COMO_EL, (m) => dice(m[1]))) return "imitacion";
+    for (const m of t.matchAll(NO_ORIGINAL)) if (!/\bsi\s*$|\b(?:caja|tapon|tapa|bolsa|estuche|envoltorio|precinto|percha|embalaje|boite|box|scatola|funda|etiqueta|cordones|botones)\b[^.,;!?()\n]{0,25}$/.test(t.slice(0, m.index))) return "imitacion";
+  }
+  if (!/vaci|vide|empty|caja|box/.test(busca)) {
+    if (cfg.porMl && sale(VACIO, (m, antes) => !/\b(?:casi|medio|no|nunca|sin)\b/.test(m[1] || "") && (m[1] != null || !/\bcaja\b/.test(antes.slice(-20))))) return "vacio";
+    if (SOLO_CAJA.test(t) || /\bcaja\s+(?:esta|viene|va)\s+vacia\b/.test(t)) return "caja";
+  }
+  return null;
+}
+const ojoEn = (a, cfg) => a.ojo || (a.leida ? null : ojoDe(a.titulo, cfg)); // si aún no se ha leído la descripción, lo que diga el título
+// La descripción, en la página de un anuncio de Vinted. null si no se encuentra.
+function descripcionDe(html) {
+  const h = String(html || "");
+  const limpio = (t) => quitarEntidades(String(t || "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, " ")).replace(/[ \t]+/g, " ").trim() || null;
+  for (const m of h.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)) {
+    try {
+      const p = [].concat(JSON.parse(m[1])).flatMap((x) => (x && x["@graph"]) || x).find((x) => x && x["@type"] === "Product" && x.description);
+      if (p) return limpio(p.description);
+    } catch (err) { /* otro trozo */ }
+  }
+  const m = h.match(/itemprop="description"[^>]*>([\s\S]{1,6000}?)<\/(?:div|p|section)>/) || h.match(/<meta[^>]*(?:name|property)="(?:og:)?description"[^>]*content="([^"]*)"/) || h.match(/<meta[^>]*content="([^"]*)"[^>]*(?:name|property)="(?:og:)?description"/);
+  return m ? limpio(m[1]) : null;
+}
+function senales(titulo, descripcion, cfg) {
+  const s = {};
+  const texto = titulo + "\n" + (descripcion || "");
+  if (cfg.porMl) {
+    const t = leerBote(titulo, true), d = leerBote(descripcion, false, t.ml);
+    const ml = t.ml || d.ml || d.queda; // «contiene 30 ml», sin decir de cuánto
+    const queda = d.queda || (ml && d.gastado && d.gastado < ml ? ml - d.gastado : null) || (ml && d.parte ? ml * d.parte : null);
+    if (!t.ml && ml) s.mlDicho = ml;
+    if (queda < ml && queda && !t.queda && !t.gastado && !t.parte) s.quedaDicho = Math.max(1, Math.round(queda));
+  }
+  const ojo = ojoDe(texto, cfg);
+  if (ojo) s.ojo = ojo;
+  const llano = sinAcentos(texto);
+  if (SIN_CAJA.test(llano)) s.sinCaja = true;
+  for (const m of llano.matchAll(DEFECTO)) {
+    const antes = llano.slice(Math.max(0, m.index - 60), m.index);
+    if (!NEGADO.test(antes) && !/\b(?:caja|vaqueros?|pantalon(?:es)?|jeans?)\b[^.,;!?()\n]{0,20}$/.test(antes)) { s.defecto = true; break; } // «caja rota», «vaqueros rotos»
+  }
+  return s;
+}
+
+const entero = (b) => !b.ml || b.queda >= b.ml * 0.9; // uno empezado no dice a cuánto se vende uno entero
 // Los botes pequeños salen más caros por mililitro: 50 y 75 ml se comparan; 30 y 100, no. En lo que no va por mililitros no hay tamaño.
 const parecido = (a, b) => a === b || (!!a && !!b && Math.max(a, b) / Math.min(a, b) <= 1.6);
 
 // Devuelve los anuncios buenos con «valor» (lo que se compara), «descuento» y «ganga». Cada uno se compara con los suyos: los de su
-// versión y tamaño («iguales»); si son pocos, los de su «version»; y si no, «todos». «piden» es lo que piden los otros por uno así.
+// versión y tamaño («iguales»); si son pocos, los de su «version»; y si no, «todos». «piden» es lo que piden los otros por uno así. En un
+// perfume cuenta lo que queda en el bote, no lo que cabe.
 function valorar(anuncios, cfg) {
   const buenos = anuncios.filter((a) => esLoBuscado(a, cfg)).map((a) => {
-    const ml = cfg.porMl ? mlDe(a) : null;
-    const valor = cfg.porMl ? (ml ? a.precio / ml : null) : a.precio;
-    return Object.assign({}, a, { ml, valor, version: versionDe(a.titulo, cfg, a.marca) });
+    const { ml, queda } = cfg.porMl ? boteDe(a) : { ml: null, queda: null };
+    const valor = cfg.porMl ? (queda ? a.precio / queda : null) : a.precio;
+    const ojo = ojoEn(a, cfg);
+    return Object.assign({}, a, { ml, queda, valor, version: versionDe(a.titulo, cfg, a.marca) }, ojo ? { ojo } : {});
   });
-  const comparables = buenos.filter((a) => a.valor != null);
+  const comparables = buenos.filter((a) => a.valor != null && entero(a) && !a.ojo);
   const normal = comparables.length >= MINIMO_PARA_COMPARAR ? mediana(comparables.map((a) => a.valor)) : null;
   const sabidos = new Map();
   const normalDe = (version, ml) => {
@@ -238,12 +429,12 @@ function valorar(anuncios, cfg) {
   const lista = buenos.map((a) => {
     const suyo = a.valor != null ? normalDe(a.version, a.ml) : { normal: null, entre: 0, con: "" };
     const descuento = suyo.normal ? 1 - a.valor / suyo.normal : null;
-    const piden = suyo.normal ? redondear(suyo.normal * (a.ml || 1)) : null;
+    const piden = suyo.normal ? redondear(suyo.normal * (a.queda || 1)) : null;
     // lo que quedaría vendiéndolo a lo normal, descontando lo que se paga (en Wallapop no se sabe el envío)
-    const gana = piden != null ? redondear(piden - (a.total != null ? a.total : a.precio)) : null;
-    return Object.assign(a, { descuento, piden, entre: suyo.entre, con: suyo.con, gana, ganga: !a.reservado && descuento != null && descuento >= DESCUENTO_GANGA });
+    const gana = piden != null && !a.ojo ? redondear(piden - (a.total != null ? a.total : a.precio)) : null;
+    return Object.assign(a, { descuento, piden, entre: suyo.entre, con: suyo.con, gana, ganga: !apartado(a) && descuento != null && descuento >= DESCUENTO_GANGA });
   });
-  lista.sort((a, b) => !!a.reservado - !!b.reservado || (b.descuento == null ? -9 : b.descuento) - (a.descuento == null ? -9 : a.descuento) || (a.descuento == null ? a.precio - b.precio : 0)); // los que no se pueden comparar, por precio
+  lista.sort((a, b) => apartado(a) - apartado(b) || (b.descuento == null ? -9 : b.descuento) - (a.descuento == null ? -9 : a.descuento) || (a.descuento == null ? a.precio - b.precio : 0)); // los que no se pueden comparar, por precio
   const cuenta = {};
   let ejemplo = null; // un anuncio quitado por la marca, para ver qué dice Vinted de él
   for (const a of anuncios) {
@@ -258,10 +449,11 @@ function dinero(n) {
   return n == null ? "?" : n.toFixed(2).replace(".", ",") + " €";
 }
 
+const textoBote = (a) => (!a.ml ? "" : a.queda < a.ml ? "quedan " + a.queda + " de " + a.ml + " ml" : a.ml + " ml");
 function lineaDe(a, cfg) {
   const partes = [dinero(a.precio)];
   if (a.total != null && a.total !== a.precio) partes.push("pagas " + dinero(a.total));
-  if (a.ml) partes.push(a.ml + " ml");
+  if (a.ml) partes.push(textoBote(a));
   if (a.estado) partes.push(a.estado);
   if (a.talla) partes.push("talla " + a.talla);
   return partes.join(" · ");
@@ -388,6 +580,8 @@ function sinRepetidas(e) {
   return { busquedas: [...primera.values()], actual: viendo ? primera.get(clave(viendo)).id : e.actual };
 }
 
+const DICHO = ["leida", "sinTexto", "mlDicho", "quedaDicho", "ojo", "sinCaja", "defecto"];
+
 function estaViejo(dato, ahora, minutos) {
   return !dato || !dato.hora || ahora - dato.hora > minutos * 60000;
 }
@@ -400,6 +594,7 @@ function fusionar(previos, leidos, ahora) {
   return leidos.map((a) => {
     const b = antes.get(a.id);
     const n = Object.assign({}, a, { visto: primera ? 0 : b ? b.visto || 0 : ahora });
+    if (b && b.leida && plataformaDe(a) === "vinted") for (const k of DICHO) if (b[k] != null) n[k] = b[k]; // en la lista de Vinted no viene la descripción
     const costaba = b ? b.costaba || b.precio : null; // desde cuánto ha bajado, y cuándo fue la última bajada
     if (costaba > a.precio) { n.costaba = costaba; n.bajo = a.precio < b.precio ? ahora : b.bajo || ahora; }
     return n;
@@ -458,8 +653,8 @@ function crearArticulo(c, existentes, anterior, hoy, ahora) {
   if (anterior && anterior.venta && fecha > anterior.venta.fecha) return { ok: false, error: "No puedes comprar algo después de haberlo vendido." };
   const id = anterior ? anterior.id : idArticulo(existentes, ahora);
   const desde = c.desde ? String(c.desde) : (anterior && anterior.desde) || null;
-  // de dónde salió, con su dirección, su marca y sus ml (para saber a cuánto se vende): el anuncio dejará de estar entre los leídos
-  const origen = !anterior && desde && PLATAFORMAS[c.plataforma] ? { plataforma: c.plataforma, url: /^https:\/\/es\.wallapop\.com\/item\//.test(c.url) ? c.url : null, ...(c.marca ? { marca: String(c.marca).slice(0, 60) } : {}), ...(c.ml > 0 ? { ml: +c.ml } : {}) } : {};
+  // de dónde salió, con su dirección, su marca, sus ml y los que quedaban (para saber a cuánto se vende): el anuncio dejará de estar entre los leídos
+  const origen = !anterior && desde && PLATAFORMAS[c.plataforma] ? { plataforma: c.plataforma, url: /^https:\/\/es\.wallapop\.com\/item\//.test(c.url) ? c.url : null, ...(c.marca ? { marca: String(c.marca).slice(0, 60) } : {}), ...(c.ml > 0 ? { ml: +c.ml } : {}), ...(c.queda > 0 && c.queda < c.ml ? { queda: +c.queda } : {}) } : {};
   const art = Object.assign({}, anterior || {}, origen, { id, nombre, notas: String(c.notas || "").trim().slice(0, 300), desde, compra: { precio, gastos: gastos || 0, fecha } });
   return { ok: true, articulo: art };
 }
@@ -558,7 +753,7 @@ function vigilar(x, cfg, previos, leidos, ahora) {
   let ultimo = -1;
   previos.forEach((a, i) => { if (salen.has(a.id)) ultimo = i; });
   previos.forEach((a, i) => {
-    if (salen.has(a.id) || ya.has(a.id) || !esLoBuscado(a, cfg)) return;
+    if (salen.has(a.id) || ya.has(a.id) || !esLoBuscado(a, cfg) || ojoEn(a, cfg)) return;
     const { puesto, bajo, ...resto } = a;
     x.vigilados.push({ busqueda: cfg.id, a: resto, hora: ahora, seguro: i < ultimo, proxima: 0, veces: 0, dudas: 0 });
     cambia = true;
@@ -594,8 +789,8 @@ function pistaDe(texto) {
 
 // Lo vendido de una búsqueda: la lista, el precio de en medio y lo que aún se vigila.
 function resumenVentas(x, cfg, ahora) {
-  const suyas = x.ventas.filter((v) => v.busqueda === cfg.id && esLoBuscado(v.a, cfg)).sort((a, b) => b.hora - a.hora);
-  const valores = suyas.map((v) => { const ml = cfg.porMl ? mililitros(v.a.titulo) || v.a.mlDicho : 1; return ml ? v.a.precio / ml : null; }).filter((n) => n != null);
+  const suyas = x.ventas.filter((v) => v.busqueda === cfg.id && esLoBuscado(v.a, cfg) && !ojoEn(v.a, cfg)).sort((a, b) => b.hora - a.hora);
+  const valores = ventasDe(cfg, x.ventas).map((v) => v.valor);
   const desde = (v) => v.a.publicado || v.a.visto || null; // en Vinted, cuándo se vio por primera vez
   return {
     medio: mediana(valores), cuantos: valores.length, vigilando: x.vigilados.filter((v) => v.busqueda === cfg.id).length, dudas: Object.keys(x.pistas || {}).length,
@@ -615,23 +810,23 @@ function ventasDe(cfg, ventas) {
   if (!VENTAS_DE.has(ventas)) VENTAS_DE.set(ventas, new Map());
   const por = VENTAS_DE.get(ventas);
   if (!por.has(cfg)) {
-    por.set(cfg, ventas.filter((v) => v.busqueda === cfg.id && esLoBuscado(v.a, cfg)).map(({ a, hora }) => {
-      const ml = cfg.porMl ? mlDe(a) : null;
-      return { id: a.id, hora, ml, valor: !cfg.porMl ? a.precio : ml ? a.precio / ml : null, version: versionDe(a.titulo, cfg, a.marca), nuevo: esNuevoDeTienda(a) };
+    por.set(cfg, ventas.filter((v) => v.busqueda === cfg.id && esLoBuscado(v.a, cfg) && !ojoEn(v.a, cfg)).map(({ a, hora }) => {
+      const { ml, queda } = cfg.porMl ? boteDe(a) : { ml: null, queda: null };
+      return { id: a.id, hora, ml, valor: !cfg.porMl ? a.precio : queda && entero({ ml, queda }) ? a.precio / queda : null, version: versionDe(a.titulo, cfg, a.marca), nuevo: esNuevoDeTienda(a) };
     }).filter((v) => v.valor != null));
   }
   return por.get(cfg);
 }
 
-// A cuánto se ha vendido lo mismo que «a» (misma versión, tamaño parecido): { precio, n } o null.
+// A cuánto se ha vendido lo mismo que «a» (misma versión, tamaño parecido, y por lo que le queda): { precio, n } o null.
 function vendidoComo(a, cfg, ventas, ahora) {
-  const ml = cfg.porMl ? mlDe(a) : null;
+  const { ml, queda } = !cfg.porMl ? { ml: null, queda: null } : a.queda !== undefined ? a : boteDe(a);
   if (cfg.porMl && !ml) return null;
   const version = a.version != null ? a.version : versionDe(a.titulo, cfg, a.marca);
   const nuevo = esNuevoDeTienda(a);
   const valores = ventasDe(cfg, ventas).filter((v) => v.version === version && v.id !== a.id && parecido(ml, v.ml) &&
     (!v.nuevo || nuevo) && // uno sin estrenar se vende más caro
-    ahora - v.hora <= DIAS_DE_VENTAS * 86400000).map((v) => v.valor * (ml || 1));
+    ahora - v.hora <= DIAS_DE_VENTAS * 86400000).map((v) => v.valor * (queda || 1));
   return valores.length ? { precio: redondear(mediana(valores)), n: valores.length } : null;
 }
 
@@ -642,7 +837,7 @@ const seVendeA = (piden, vendido) => (vendido && vendido.n >= MINIMO_PARA_COMPAR
 // Con { faltanMl: true } es un perfume y su nombre no dice el tamaño; con { conTope: nombre }, la única búsqueda de eso tiene precio
 // máximo, y solo sabe lo que cuestan los baratos. null: no hay con qué comparar.
 function valorDeArticulo(art, e, ventas, ahora) {
-  const a = { id: art.desde || "", titulo: art.nombre, marca: art.marca || "", mlDicho: art.ml || null, estado: "", talla: "" };
+  const a = { id: art.desde || "", titulo: art.nombre, marca: art.marca || "", mlDicho: art.ml || null, quedaDicho: art.queda || null, estado: "", talla: "" };
   let mejor = null;
   let faltanMl = false;
   let conTope = "";
@@ -650,12 +845,12 @@ function valorDeArticulo(art, e, ventas, ahora) {
     // por lo que es, no por lo que se busca para comprar (precio, estado y talla)
     if (!textoBuscado(b) || !esLoBuscado(a, { texto: b.texto, palabras: b.palabras, marcas: b.marcas, descartar: b.descartar })) continue;
     if (b.maxPrecio != null) { conTope = b.nombre; continue; }
-    const ml = b.porMl ? mlDe(a) : null;
+    const { ml, queda } = b.porMl ? boteDe(a) : { ml: null, queda: null };
     if (b.porMl && !ml) { faltanMl = true; continue; }
     const v = vista(e, b);
     const otros = v ? v.normalDe(versionDe(a.titulo, b, a.marca), ml) : null;
     const hay = otros && otros.normal && otros.con !== "todos"; // con «todos» se mezclan cosas distintas: mejor no decir nada
-    const piden = hay ? redondear(otros.normal * (ml || 1)) : null;
+    const piden = hay ? redondear(otros.normal * (queda || 1)) : null;
     const vendido = ventas ? vendidoComo(a, b, ventas, ahora) : null;
     const vale = seVendeA(piden, vendido);
     const fiable = (hay ? otros.entre : 0) + (vendido ? vendido.n * 10 : 0);
@@ -668,7 +863,7 @@ function valorDeArticulo(art, e, ventas, ahora) {
 function cuentasDe(a, cfg, ventas, ahora) {
   const vendido = ventas ? vendidoComo(a, cfg, ventas, ahora) : null;
   const vale = seVendeA(a.piden, vendido);
-  return { piden: a.piden, entre: a.entre, con: a.con, vendido: vendido ? vendido.precio : null, nVendidos: vendido ? vendido.n : 0, gana: vale ? redondear(vale.precio - (a.total != null ? a.total : a.precio)) : null, deVentas: !!vale && vale.deVentas };
+  return { piden: a.piden, entre: a.entre, con: a.con, vendido: vendido ? vendido.precio : null, nVendidos: vendido ? vendido.n : 0, gana: vale && !a.ojo ? redondear(vale.precio - (a.total != null ? a.total : a.precio)) : null, deVentas: !!vale && vale.deVentas };
 }
 
 // De todas las búsquedas, lo que deja más dinero primero. «comprados»: ids de lo que ya está en el inventario.
@@ -678,7 +873,7 @@ function recomendar(e, ventas, ahora, comprados) {
     if (!ventas.some((v) => v.busqueda === cfg.id)) continue;
     const v = vista(e, cfg);
     for (const a of v ? v.lista : []) {
-      if (a.reservado || comprados.has(a.id)) continue;
+      if (apartado(a) || comprados.has(a.id)) continue;
       const como = vendidoComo(a, cfg, ventas, ahora);
       if (!como) continue;
       const pagas = a.total != null ? a.total : a.precio;
@@ -808,7 +1003,7 @@ function paraPagina(e, o) {
     inv: { error: o.invError || "", resumen: Object.assign(resumenInventario(o.inv || [], o.hoy), { vale: redondear(conValor.reduce((t, a) => t + a.valor.precio, 0)), conValor: conValor.length }), articulos: articulos.sort((a, b) => (b.venta ? b.venta.fecha : b.compra.fecha).localeCompare(a.venta ? a.venta.fecha : a.compra.fecha)) },
     resumen: v ? { nuevos: v.lista.filter((a) => esNuevo(a, o.ahora)).length, total: v.total, leidos: v.leidos, tope: cfg.maxPrecio == null ? null : cfg.maxPrecio, sinEnvio: v.sinEnvio, quitados: v.quitados, sitios: v.sitios, descartes: v.descartes, ejemplo: v.ejemplo, buscado: cfg.texto, normal: v.normal == null ? null : (cfg.porMl ? v.normal * 100 : v.normal), porMl: !!cfg.porMl, hace: haceTexto(o.ahora - v.hora), gangas: v.lista.filter((a) => a.ganga).length } : null,
     faltan,
-    lista: salen.map((a) => ({ id: a.id, plataforma: plataformaDe(a), url: a.url || null, envio: a.envio == null ? null : a.envio, ciudad: a.ciudad || "", reservado: !!a.reservado, abierto: !!(e.abiertos && e.abiertos[a.id]), ...cuentasDe(a, cfg, vendidas, o.ahora), costaba: a.costaba || null, publicado: a.publicado ? haceTexto(Math.max(0, o.ahora - a.publicado)) : "", titulo: a.titulo, precio: a.precio, total: a.total, marca: a.marca, estado: a.estado, talla: a.talla, ml: a.ml, descuento: a.descuento, ganga: a.ganga, nuevo: esNuevo(a, o.ahora), foto: a.foto, img: o.fotoDe ? o.fotoDe(a.id) : null, likes: dd(a.id).likes, rep: dd(a.id).rep, n: dd(a.id).n, pro: !!dd(a.id).pro })),
+    lista: salen.map((a) => ({ id: a.id, plataforma: plataformaDe(a), url: a.url || null, envio: a.envio == null ? null : a.envio, ciudad: a.ciudad || "", reservado: !!a.reservado, abierto: !!(e.abiertos && e.abiertos[a.id]), ...cuentasDe(a, cfg, vendidas, o.ahora), costaba: a.costaba || null, publicado: a.publicado ? haceTexto(Math.max(0, o.ahora - a.publicado)) : "", titulo: a.titulo, precio: a.precio, total: a.total, marca: a.marca, estado: a.estado, talla: a.talla, ml: a.ml, queda: a.queda, bote: textoBote(a), ojo: a.ojo || null, sinCaja: !!a.sinCaja, defecto: !!a.defecto, leida: a.leida ? !a.sinTexto : null, descuento: a.descuento, ganga: a.ganga, nuevo: esNuevo(a, o.ahora), foto: a.foto, img: o.fotoDe ? o.fotoDe(a.id) : null, likes: dd(a.id).likes, rep: dd(a.id).rep, n: dd(a.id).n, pro: !!dd(a.id).pro })),
   };
 }
 
@@ -864,6 +1059,7 @@ button:active,.carta:active,.art:active,.ven:active{opacity:.65}
 #aviso{position:fixed;left:0;right:0;bottom:calc(60px + var(--abajo));z-index:8;background:var(--tinta);color:var(--fondo);box-shadow:0 4px 18px rgba(0,0,0,.35);animation:sube .2s ease-out}
 #aviso b{margin-left:8px;text-decoration:underline}
 .aviso{margin:6px 12px;padding:10px 12px;border-radius:10px;background:rgba(208,138,30,.18);font-size:13px}
+.hoja .aviso{margin:8px 0}.aviso.mal{background:rgba(181,52,31,.14);color:var(--t-mal);font-weight:600}
 .nueva{display:block;width:calc(100% - 24px);margin:6px 12px;padding:10px 12px;border-radius:10px;background:var(--acento);color:#fff;font-weight:600;text-align:left}
 .vacio{padding:40px 20px;text-align:center;color:var(--tenue)}.vacio button{margin-top:16px;padding:11px 18px;border-radius:12px;background:var(--acento);color:#fff;font-weight:600}
 .hueco{border-radius:14px;background:var(--chip);aspect-ratio:3/5;animation:late 1.4s ease-in-out infinite}
@@ -875,7 +1071,7 @@ button:active,.carta:active,.art:active,.ven:active{opacity:.65}
 .foto img{width:100%;height:100%;object-fit:cover;display:block}
 .chapa{position:absolute;left:8px;bottom:8px;padding:3px 8px;border-radius:10px;background:rgba(0,0,0,.6);color:#fff;font-size:12px;font-weight:600}
 .chapa.ganga{background:var(--ganga)}
-.chapa.caro{background:var(--caro)}
+.chapa.caro,.chapa.ojo{background:var(--caro)}
 .nuevo{position:absolute;left:8px;top:8px;padding:3px 8px;border-radius:10px;background:var(--acento);color:#fff;font-size:12px;font-weight:600}.nuevo.mio{background:#161A18}
 .sitio{position:absolute;right:8px;bottom:8px;padding:3px 7px;border-radius:10px;background:#007782;color:#fff;font-size:11px;font-weight:600}
 .s-wallapop{background:#0F6B58}
@@ -1164,7 +1360,9 @@ function abrirVentas() {
   $("ven-botones").innerHTML = (v.dudas ? '<button data-acc="ven-copiar">Copiar pista</button>' : "") + '<button class="guardar" data-acc="cancelar">Cerrar</button>';
   abrirHoja("hoja-ven");
 }
+var OJO = { imitacion: ["¿Imitación?", "por lo que dice, puede ser una imitación"], vacio: ["Bote vacío", "parece que se vende el bote vacío"], caja: ["Solo la caja", "parece que se vende solo la caja"] };
 function chapa(a) {
+  if (a.ojo) return '<span class="chapa ojo">' + OJO[a.ojo][0] + "</span>";
   if (a.descuento == null) return "";
   var p = Math.round(a.descuento * 100);
   if (p === 0) return "";
@@ -1197,12 +1395,14 @@ function abrirFicha(id) {
   var pagas = a.total != null ? a.total : a.precio;
   var tope = S.resumen.tope == null ? "" : ", de hasta " + euros(S.resumen.tope) + " (tu máximo)";
   var con = { iguales: " anuncios como este", version: " anuncios de la misma versión, de otros tamaños", todos: " anuncios de esta búsqueda, de todo tipo" }[a.con];
-  $("fic-cuerpo").innerHTML = '<div class="cab">' + (a.img ? '<img alt="" src="' + esc(a.img) + '">' : "") + "<div><b>" + esc(a.titulo) + "</b><small>" + esc([enDonde(a), a.reservado ? "reservado" : "", a.ml ? a.ml + " ml" : "", a.marca, a.estado, a.talla ? "talla " + a.talla : "", a.ciudad, a.publicado].filter(Boolean).join(" · ")) + "</small><small>" + esc([a.likes != null ? "♥ " + a.likes : "", vendedor(a)].filter(Boolean).join(" · ")) + "</small></div></div>" +
+  $("fic-cuerpo").innerHTML = '<div class="cab">' + (a.img ? '<img alt="" src="' + esc(a.img) + '">' : "") + "<div><b>" + esc(a.titulo) + "</b><small>" + esc([enDonde(a), a.reservado ? "reservado" : "", a.bote, a.sinCaja ? "sin caja" : "", a.marca, a.estado, a.talla ? "talla " + a.talla : "", a.ciudad, a.publicado].filter(Boolean).join(" · ")) + "</small><small>" + esc([a.likes != null ? "♥ " + a.likes : "", vendedor(a)].filter(Boolean).join(" · ")) + "</small></div></div>" +
+    (a.ojo ? '<div class="aviso mal">Ojo: ' + OJO[a.ojo][1] + ".</div>" : "") + (a.defecto ? '<div class="aviso">Habla de algún defecto: léelo antes.</div>' : "") +
     linea("Pagas", a.total != null && a.total !== a.precio ? "con la protección de Vinted, sin el envío" : a.envio === false ? "en mano" : "sin el envío", euros(pagas)) +
-    (a.piden != null ? linea("Otros piden unos", a.entre + con + tope, euros(a.piden)) : linea("Otros piden", S.resumen.porMl && !a.ml ? "no dice los ml: no se puede comparar" : "hay pocos para comparar", "?")) +
+    (a.piden != null ? linea("Otros piden unos", a.entre + con + (a.queda < a.ml ? ", contando solo lo que queda" : "") + tope, euros(a.piden)) : linea("Otros piden", S.resumen.porMl && !a.ml ? "no dice los ml: no se puede comparar" : "hay pocos para comparar", "?")) +
     (a.vendido != null ? linea("Se ha vendido a", (a.nVendidos === 1 ? "solo 1 venta" : a.nVendidos + " ventas") + tope, euros(a.vendido)) : "") +
     (a.gana != null ? linea(a.gana >= 0 ? "Ganarías unos" : "Perderías unos", "vendiéndolo a " + (a.deVentas ? "lo que se ha vendido" : "lo que piden otros"), signo(a.gana), a.gana >= 0 ? "bien" : "mal") : "") +
-    '<div class="ayuda">Antes de comprar, mira en el anuncio que sea el mismo' + (S.resumen.porMl ? " y cuánto queda en el bote" : "") + ".</div>";
+    '<div class="ayuda">' + (a.leida ? "He leído la descripción" + (a.ojo || a.defecto ? "" : " y no dice nada raro") + ". Aun así, antes de comprar mira las fotos." :
+      (a.leida === false ? "No he podido leer su descripción" : a.plataforma === "wallapop" ? "No tiene descripción" : "Aún no he leído su descripción") + ": antes de comprar, mira en el anuncio que sea el mismo" + (S.resumen.porMl ? " y cuánto queda en el bote" : "") + ".") + "</div>";
   $("fic-botones").innerHTML = '<button class="guardar" data-acc="abrir" data-id="' + esc(a.id) + '">Abrir en ' + enDonde(a) + '</button><button data-acc="compre" data-id="' + esc(a.id) + '">Lo he comprado</button><button data-acc="quitar" data-id="' + esc(a.id) + '">No me interesa</button>';
   abrirHoja("hoja-fic");
 }
@@ -1219,11 +1419,11 @@ function pie() {
 function carta(a) {
   var pagas = [];
   if (a.total != null && a.total !== a.precio) pagas.push("pagas " + euros(a.total));
-  if (a.ml) pagas.push(a.ml + " ml");
+  if (a.ml) pagas.push(a.bote);
   else if (S.resumen && S.resumen.porMl) pagas.push("no dice los ml");
   if (a.reservado) pagas.unshift("Reservado");
   if (a.envio != null) pagas.push(a.envio ? "más envío" : "Solo en mano");
-  var meta = [a.abierto ? "Ya visto" : "", a.ciudad, a.publicado, a.marca, a.estado, a.talla ? "talla " + a.talla : ""].filter(Boolean).join(" · ");
+  var meta = [a.abierto ? "Ya visto" : "", a.sinCaja ? "Sin caja" : "", a.defecto ? "Con defecto" : "", a.ciudad, a.publicado, a.marca, a.estado, a.talla ? "talla " + a.talla : ""].filter(Boolean).join(" · ");
   var mio = S.inv.articulos.some(function (x) { return x.desde === a.id; });
   return '<a class="carta' + (a.ganga ? " ganga" : "") + (a.abierto ? " abierta-ya" : "") + '" data-acc="abrir" data-id="' + esc(a.id) + '"><div class="foto">' + (a.img ? '<img alt="" src="' + esc(a.img) + '">' : "") + (mio ? '<span class="nuevo mio">Comprado</span>' : a.nuevo ? '<span class="nuevo">Nuevo</span>' : "") + chapa(a) + '<span class="sitio s-' + a.plataforma + '">' + enDonde(a) + '</span>' + corazon(a.id, a.url) + '</div><div class="texto"><button class="puntos" data-acc="mas-de" data-id="' + esc(a.id) + '" aria-label="Cuentas y más opciones">⋯</button><div class="precio">' + euros(a.precio) + (a.costaba ? "<s>" + euros(a.costaba) + "</s>" : "") + '</div><div class="pagas">' + esc(pagas.join(" · ")) + '</div>' + (a.gana > 0 && (a.ganga || (a.deVentas && a.gana >= 5)) ? '<div class="gana">+' + euros(a.gana) + " <small>" + (a.deVentas ? "según ventas" : "a precio normal") + "</small></div>" : "") + '<div class="titulo">' + esc(a.titulo) + '</div><div class="meta">' + esc(meta) + '</div><div class="vend"></div></div></a>';
 }
@@ -1354,7 +1554,7 @@ function abrirArt(a, desde) {
 function errorArt(m) { recibido(); $("a-error").textContent = m; $("v-error").textContent = m; }
 function enviarArt() {
   esperarRespuesta("a-error", "Guardando…");
-  ir("art-guardar/" + encodeURIComponent(JSON.stringify({ id: artEd ? artEd.id : null, nombre: $("a-nombre").value, precio: $("a-precio").value, gastos: $("a-gastos").value, fecha: $("a-fecha").value, notas: $("a-notas").value, desde: artDesde ? artDesde.desde : null, foto: artDesde ? artDesde.foto : null, plataforma: artDesde ? artDesde.plataforma : null, url: artDesde ? artDesde.url : null, marca: artDesde ? artDesde.marca : null, ml: artDesde ? artDesde.ml : null })));
+  ir("art-guardar/" + encodeURIComponent(JSON.stringify({ id: artEd ? artEd.id : null, nombre: $("a-nombre").value, precio: $("a-precio").value, gastos: $("a-gastos").value, fecha: $("a-fecha").value, notas: $("a-notas").value, desde: artDesde ? artDesde.desde : null, foto: artDesde ? artDesde.foto : null, plataforma: artDesde ? artDesde.plataforma : null, url: artDesde ? artDesde.url : null, marca: artDesde ? artDesde.marca : null, ml: artDesde ? artDesde.ml : null, queda: artDesde ? artDesde.queda : null })));
 }
 function abrirVenta(a) {
   ventaDe = a;
@@ -1421,7 +1621,7 @@ function acc(a, d) {
   else if (a === "estado") { var i = estSel.indexOf(d.v); if (i >= 0) estSel.splice(i, 1); else estSel.push(d.v); pintarEstados(); }
   else if (a === "actualizar-app") ir("actualizar-app/");
   else if (a === "ver") { window.scrollTo(0, 0); S.vista = d.v; pintar(); ir("vista/" + d.v, "vista"); }
-  else if (a === "compre") { var x = S.lista.filter(function (y) { return y.id === d.id; })[0]; if (x) abrirArt(null, { desde: x.id, nombre: x.titulo, precio: x.precio, gastos: x.total != null && x.total > x.precio ? Math.round((x.total - x.precio) * 100) / 100 : 0, foto: x.foto, plataforma: x.plataforma, url: x.url, marca: x.marca, ml: x.ml }); }
+  else if (a === "compre") { var x = S.lista.filter(function (y) { return y.id === d.id; })[0]; if (x) abrirArt(null, { desde: x.id, nombre: x.titulo, precio: x.precio, gastos: x.total != null && x.total > x.precio ? Math.round((x.total - x.precio) * 100) / 100 : 0, foto: x.foto, plataforma: x.plataforma, url: x.url, marca: x.marca, ml: x.ml, queda: x.queda }); }
   else if (a === "fav") ir("fav/" + encodeURIComponent(d.id));
   else if (a === "fav-pegar") ir("fav-pegar/");
   else if (a === "filtro") { filtroInv = d.f; invVista(); }
@@ -1451,7 +1651,7 @@ pintar(S);
 </script></body></html>`;
 
 if (typeof module !== "undefined") {
-  module.exports = { versionDe, vendidoComo, valorDeArticulo, recomendar, oportunidades, BUSQUEDAS_INICIALES, vigilar, comoEsta, resumenVentas, anuncioDeEnlace, idDeEnlace, leerFicha, leerPaginaWallapop, urlWallapop, plataformasDe, urlAnuncio, resumenFiltros, motivo, leerDetalle, leerEnlace, urlBusqueda, ESTADOS, leerAlt, leerPagina, mililitros, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, sinRepetidas, estaViejo, hayVersionNueva, VERSION, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
+  module.exports = { boteDe, senales, descripcionDe, porMirar, versionDe, vendidoComo, valorDeArticulo, recomendar, oportunidades, BUSQUEDAS_INICIALES, vigilar, comoEsta, resumenVentas, anuncioDeEnlace, idDeEnlace, leerFicha, leerPaginaWallapop, urlWallapop, plataformasDe, urlAnuncio, resumenFiltros, motivo, leerDetalle, leerEnlace, urlBusqueda, ESTADOS, leerAlt, leerPagina, leerBote, esLoBuscado, mediana, valorar, lineaDe, etiquetaDescuento, quitarEntidades, numero, haceTexto, esSi, idDe, crearBusqueda, sinRepetidas, estaViejo, hayVersionNueva, VERSION, fusionar, esNuevo, hoyISO, fechaValida, diasEntre, importe, idArticulo, crearArticulo, venderArticulo, costeTotal, beneficio, resumenInventario, articuloParaPagina, leerInventario, tablaInventario, paraPagina, jsonSeguro, htmlApp, vista, actual, DESCUENTO_GANGA, DESCARTAR_PERFUME };
 }
 
 // ---------- Lo que se ejecuta en el iPhone ----------
@@ -1517,21 +1717,32 @@ async function bajarPagina(url, cab) {
   return { estado: req.response.statusCode, texto, cookies: req.response.cookies || [] };
 }
 
+// Vinted quiere las galletas que da su portada. Valen para todo lo que se lee en un rato: pedirla cada vez era bajar otra página entera para nada.
+let portada = { hora: 0, galletas: "" };
+const hayGalletas = () => Date.now() - portada.hora < MINUTOS_GALLETAS * 60000;
+async function paginaVinted(url) {
+  const viejas = hayGalletas() && Date.now() - portada.hora > 60000;
+  const pedir = async () => {
+    if (!hayGalletas()) {
+      try { const r = await bajarPagina("https://" + DOMINIO + "/"); portada = { hora: Date.now(), galletas: r.cookies.map((c) => c.name + "=" + c.value).join("; ") }; } catch (err) { /* se intenta igualmente */ }
+    }
+    return bajarPagina(url, { Cookie: portada.galletas });
+  };
+  const r = await pedir();
+  if (!viejas || (r.estado !== 401 && r.estado !== 403)) return r;
+  portada.hora = 0; // puede que ya no las acepte: una vez más, con otras. Si son de ahora mismo no es por eso, y no se insiste
+  return pedir();
+}
+
 // Devuelve { anuncios } o { error }. Si falla una página más allá de la primera, se queda con las que llegaron.
 // «conLaPrimera» recibe los anuncios de la primera página en cuanto llegan, sin esperar a las demás.
 async function leerVinted(cfg, conLaPrimera) {
-  let galletas = "";
-  try {
-    const p = await bajarPagina("https://" + DOMINIO + "/");
-    galletas = p.cookies.map((c) => c.name + "=" + c.value).join("; ");
-  } catch (e) { /* se intenta igualmente */ }
   const todos = [];
   const vistos = new Set();
   for (let n = 1; n <= PAGINAS; n++) {
     if (n > 1) await dormir(1500); // sin prisas, para no parecer un robot
-    const url = urlBusqueda(cfg, n);
     let r;
-    try { r = await bajarPagina(url, { Cookie: galletas }); } catch (e) {
+    try { r = await paginaVinted(urlBusqueda(cfg, n)); } catch (e) {
       if (n === 1) return { error: "Sin conexión con Vinted (" + e.message + ")" };
       break;
     }
@@ -1688,7 +1899,29 @@ async function bajarFotos(e) {
   } catch (err) { /* da igual */ }
 }
 
-// Likes y valoración del vendedor: hay que abrir la página de cada anuncio (pesa), así que se hace de uno en uno,
+// Qué anuncios de Vinted se abren esta vez: de los que se ven, los mejores, y antes los que no se han abierto nunca. Se dejan unos huecos para los
+// más baratos que no dicen los ml: a lo mejor los dice la descripción, y sin eso no se sabe si son una ganga. Esos, una vez y ya.
+function porMirar(e, cfg, ahora) {
+  const v = vista(e, cfg);
+  const deVinted = (l) => (v ? l : []).filter((a) => plataformaDe(a) === "vinted");
+  const salen = deVinted(v && seEnsenan(ordenar(v.lista, e.orden))).filter((a) => !e.detalles[a.id] || ahora - e.detalles[a.id].hora > HORAS_DETALLE * 3600000);
+  const orden = salen.filter((a) => !a.leida).concat(salen.filter((a) => a.leida)).map((a) => a.id);
+  const mudos = cfg.porMl ? deVinted(v && v.lista).filter((a) => !a.ml && !a.ojo && !a.leida).sort((a, b) => a.precio - b.precio).slice(0, 4).map((a) => a.id) : [];
+  return [...new Set([...orden.slice(0, 4), ...mudos, ...orden])].slice(0, DETALLES_POR_VEZ);
+}
+
+// Lo que dice la página de un anuncio, en todas las búsquedas donde sale: likes, vendedor y las señales de la descripción.
+function apuntarAnuncio(e, id, html) {
+  const hora = Date.now(), texto = descripcionDe(html);
+  e.detalles[id] = Object.assign({ hora }, leerDetalle(html) || {}); // sin datos: se apunta igual para no insistir
+  for (const cfg of e.busquedas) {
+    const d = e.datos[cfg.id];
+    if (!d || !d.anuncios.some((a) => a.id === id)) continue;
+    e.datos[cfg.id] = Object.assign({}, d, { anuncios: d.anuncios.map((a) => (a.id !== id ? a : Object.assign({}, a, Object.fromEntries(DICHO.map((k) => [k, undefined])), { leida: hora }, texto ? {} : { sinTexto: true }, senales(a.titulo, texto, cfg)))) });
+  }
+}
+
+// Likes, valoración del vendedor y lo que dice la descripción: hay que abrir la página de cada anuncio (pesa), así que se hace de uno en uno,
 // con pausa, por los anuncios que se ven (primero los mejores) y se recuerda unas horas. «sigue» dice si aún hace falta:
 // al cerrar la app o pasar a otra búsqueda, para (y ya no escribe nada).
 async function bajarDetalles(e, alCambiar, sigue) {
@@ -1698,19 +1931,16 @@ async function bajarDetalles(e, alCambiar, sigue) {
   const ahora = Date.now();
   const salen = new Set(queSalen(e).map((a) => a.id));
   for (const id of Object.keys(e.detalles)) if (!salen.has(id)) delete e.detalles[id]; // fuera los de anuncios que ya no salen
-  const pendientes = seEnsenan(ordenar(v.lista, e.orden)).filter((a) => plataformaDe(a) === "vinted").map((a) => a.id).filter((id) => !e.detalles[id] || ahora - e.detalles[id].hora > HORAS_DETALLE * 3600000).slice(0, DETALLES_POR_VEZ);
-  if (!pendientes.length) return;
-  let galletas = "";
-  try { galletas = (await bajarPagina("https://" + DOMINIO + "/")).cookies.map((c) => c.name + "=" + c.value).join("; "); } catch (err) { /* se intenta igualmente */ }
+  const pendientes = porMirar(e, cfg, ahora);
   let fallos = 0;
   for (let i = 0; i < pendientes.length && sigue(); i++) {
     if (i > 0) await dormir(1200);
     if (!sigue()) return;
     let r;
-    try { r = await bajarPagina("https://" + DOMINIO + "/items/" + pendientes[i], { Cookie: galletas }); } catch (err) { return; }
+    try { r = await paginaVinted(urlAnuncio({ id: pendientes[i] })); } catch (err) { return; }
     if (!sigue()) return;
     if (r.estado !== 200) { if (++fallos >= 2) return; continue; }
-    e.detalles[pendientes[i]] = Object.assign({ hora: Date.now() }, leerDetalle(r.texto) || {}); // sin datos: se apunta igual para no insistir
+    apuntarAnuncio(e, pendientes[i], r.texto);
     guardar(e);
     await alCambiar();
   }
@@ -1746,7 +1976,6 @@ async function mirarVendidos(e, alCambiar, sigue) {
   const cfg = actual(e);
   const hechos = new Set();
   const noQuieren = new Set(); // plataformas que no han contestado: hoy no se les pregunta más, pero a la otra sí
-  let galletas = null;
   while (cfg && hechos.size < REVISIONES_POR_VEZ && sigue()) {
     const x = cargarVentas();
     if (!x) return;
@@ -1768,8 +1997,7 @@ async function mirarVendidos(e, alCambiar, sigue) {
           r = await bajarPagina(v.a.url);
         }
       } else {
-        if (galletas == null) galletas = (await bajarPagina("https://" + DOMINIO + "/")).cookies.map((c) => c.name + "=" + c.value).join("; ");
-        r = await bajarPagina(urlAnuncio(v.a), { Cookie: galletas });
+        r = await paginaVinted(urlAnuncio(v.a));
       }
     } catch (err) { return; } // sin conexión: otro día
     const noEsta = r.estado === 404 || r.estado === 410;
@@ -1872,8 +2100,7 @@ async function consultarAnuncio(f) {
       if (w.estado === 404 || w.estado === 410) return { fuera: true };
       return w.estado === 200 ? leerFicha(w.texto) : null;
     }
-    const p = await bajarPagina("https://" + DOMINIO + "/");
-    const r = await bajarPagina("https://" + DOMINIO + "/items/" + f.id, { Cookie: p.cookies.map((c) => c.name + "=" + c.value).join("; ") });
+    const r = await paginaVinted(urlAnuncio({ id: f.id }));
     if (r.estado === 404 || r.estado === 410) return { fuera: true };
     return r.estado === 200 ? leerFicha(r.texto) : null;
   } catch (err) { return null; }
@@ -2414,10 +2641,22 @@ async function notificar(titulo, cuerpo, url) {
 
 // Lo que avisa el widget, si se quiere: lo mejor de lo que no estaba antes de «desde» (o ha bajado desde entonces), y los favoritos que
 // bajan. Como mucho, un aviso de cada. «avisados»: de qué se ha avisado ya y a qué precio. Si no se puede avisar, el widget sigue.
-async function avisarNovedades(e, cfg, desde, bajan, avisados) {
+// «leerlas»: antes de avisar, se lee la descripción de la mejor (y si no es lo que parece, la de la siguiente): que no moleste por una imitación.
+async function avisarNovedades(e, cfg, desde, bajan, avisados, leerlas) {
   if (!e.avisos) return;
   const clave = (a) => a.id + ":" + a.precio;
-  const nuevas = oportunidades(e, [cfg], loVendido(), Date.now(), loComprado()).filter((a) => (a.visto >= desde || a.bajo >= desde) && !avisados[clave(a)]);
+  const buscar = () => oportunidades(e, [cfg], loVendido(), Date.now(), loComprado()).filter((a) => (a.visto >= desde || a.bajo >= desde) && !avisados[clave(a)]);
+  let nuevas = buscar();
+  for (let n = 0; leerlas && n < 2 && nuevas.length && plataformaDe(nuevas[0]) === "vinted" && !nuevas[0].leida; n++) {
+    try {
+      const r = await paginaVinted(urlAnuncio(nuevas[0]));
+      if (r.estado !== 200) break;
+      const archivo = cargar(); // la app puede haber guardado algo mientras tanto
+      for (const x of [e, archivo]) apuntarAnuncio(x, nuevas[0].id, r.texto);
+      guardar(archivo);
+      nuevas = buscar();
+    } catch (err) { break; }
+  }
   const mas = nuevas.length - 1;
   try {
     if (nuevas.length) {
@@ -2452,7 +2691,7 @@ async function ponerseAlDia(e) {
     const favoritos = cargarFavoritos();
     const r = favoritos.ok ? favoritosEntre(favoritos.lista, leidos) : null;
     if (r) guardarFavoritos(r.lista);
-    await avisarNovedades(e, cfg, desde, r ? r.bajan : [], x.avisados);
+    await avisarNovedades(e, cfg, desde, r ? r.bajan : [], x.avisados, !ligero);
     delete x.pendientes[cfg.id];
     guardarWidget(x); // ya: si lo cortan bajando fotos, avisaría otra vez de lo mismo
     await bajarFotos(e);
