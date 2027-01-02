@@ -1,14 +1,14 @@
 {
-  "numero": 19,
+  "numero": 20,
   "novedades": [
-    "Los botes a medias ya no engañan: si queda la mitad, las cuentas salen por lo que queda.",
-    "La app lee la descripción de los anuncios y te avisa si parece una imitación, un bote vacío o solo la caja. También dice si va sin caja o con algún defecto.",
-    "Antes de avisarte de una ganga, el widget abre el anuncio para comprobar que no sea una de esas."
+    "Busca cosas parecidas a tus favoritos, mirando las fotos. Lo hace tu iPhone: las fotos no se mandan a nadie.",
+    "En el botón ⇅ hay un orden nuevo, «♥ Parecidos»: primero lo que más se parece a lo que te gusta.",
+    "En Favoritos, «Parecidos» junta lo mejor de todas tus búsquedas, y cada favorito tiene su botón «Buscar parecidos»."
   ],
   "scripts": [
     {
       "archivo": "Vinted-Gangas.js",
-      "longitud": 197606
+      "longitud": 212261
     },
     {
       "archivo": "Vinted-Actualizar.js",
